@@ -185,8 +185,8 @@ def configure_play_sub_terrains(
     so unselected terrains are zeroed out instead of removed and columns keep the
     sub-terrain definition order. Passing ``None`` keeps every sub-terrain with one
     column each, while a mapping keeps only its entries and quantizes the relative
-    weights into whole columns, for example ``{"flat": 0.75, "wheels": 0.25}``
-    yields three flat columns followed by one wheels column.
+    weights into whole columns, for example ``{"flat": 0.75, "stairs_down": 0.25}``
+    yields three flat columns followed by one descending stair column.
 
     Args:
         terrain_generator: Terrain generator configuration modified in place.

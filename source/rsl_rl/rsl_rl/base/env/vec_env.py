@@ -268,6 +268,8 @@ class RslRlVecEnvWrapper(VecEnv):
             extras["log"]["Diagnostics/reward_clip_fraction"] = reward_clip_mask.float().mean()
             rewards = torch.clamp(rewards, -self.clip_rewards, self.clip_rewards)
 
+        extras["terminated"] = terminated
+        extras["invalid_mask"] = invalid_mask
         dones = (terminated | truncated).to(dtype=torch.long)
         if not self.unwrapped.cfg.is_finite_horizon:
             extras["time_outs"] = truncated

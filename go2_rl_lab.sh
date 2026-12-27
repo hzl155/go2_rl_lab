@@ -41,6 +41,13 @@ usage() {
     echo "Usage: ./go2_rl_lab.sh {--install|--generate-vscode-settings|--list|--train|--train-distributed|--play|--deploy-mujoco} [arguments]"
 }
 
+# Prefer this checkout over editable installs pointing to another worktree.
+case "${1:-}" in
+    -l|--list|-t|--train|--train-distributed|-p|--play)
+        export PYTHONPATH="${go2_rl_lab_path}:${rsl_rl_path}${PYTHONPATH:+:${PYTHONPATH}}"
+        ;;
+esac
+
 case "${1:-}" in
     -i|--install)
         "${python_exe}" -m pip install -e "${rsl_rl_path}"

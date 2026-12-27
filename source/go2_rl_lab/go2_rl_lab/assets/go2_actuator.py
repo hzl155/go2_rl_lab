@@ -26,6 +26,19 @@ class Go2Actuator(DelayedPDActuator):
         self._friction_dynamic = self._resolve_motor_parameter(cfg.Fd, 0.0)
         self._activation_vel = self._resolve_motor_parameter(cfg.Va, 0.01)
 
+        self._strength = None
+
+    def randomize_dynamics(self, env_ids, strength_range, coulomb_range, viscous_range):
+        """Assign absolute draws in actuator order without accumulating previous draws."""
+        if self._strength is None:
+            self._strength = torch.ones_like(self._effort_y1)
+        for target, bounds in (
+            (self._strength, strength_range),
+            (self._friction_static, coulomb_range),
+            (self._friction_dynamic, viscous_range),
+        ):
+            target[env_ids] = target.new_empty((len(env_ids), target.shape[1])).uniform_(*bounds)
+
     def _resolve_motor_parameter(self, value, default) -> torch.Tensor:
         """Resolve motor parameters in actuator joint order."""
         return resolve_joint_parameter(value, default, self.joint_names, self._num_envs, self._device)
@@ -39,6 +52,9 @@ class Go2Actuator(DelayedPDActuator):
         """Compute and limit joint effort for one simulation step."""
         control_action = super().compute(control_action, joint_pos, joint_vel)
 
+        # A motor gain error scales both the requested drive torque and its saturation envelope.
+        if self._strength is not None:
+            self.applied_effort.mul_(self._strength)
         self.applied_effort -= (
             self._friction_static * torch.tanh(joint_vel / self._activation_vel)
             + self._friction_dynamic * joint_vel

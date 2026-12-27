@@ -155,15 +155,107 @@ Common CLI arguments:
 
 Use `./go2_rl_lab.sh --train -h` for all options. Checkpoints are saved to `logs/rsl_rl/<experiment_name>/<timestamp>_<run_name>/model_<iteration>.pt`
 
+The checkpoint index is zero-based. Resuming from `model_500.pt` starts at index 501. With `--max_iterations 100`, the final index is 600. The iteration counter restores the speed and reward schedules. Individual robot states start fresh.
+
+For headless runs, check these TensorBoard metrics on the logging rank:
+
+- `Tracking/linear_xy_mps` and `Tracking/yaw_radps` report the mean planar velocity error magnitude and mean absolute yaw-rate error before reset or command resampling.
+- `Feet/<group>/<foot>/` separates teacher and student (plain PPO uses `all`) and FL, FR, RL, RR. At 50 Hz, net foot force above 1 N marks contact. Complete swings of at least two frames contribute to `swings`, mean `air_time_s` and mean per-swing `peak_clearance_m`. Stance samples give estimated horizontal sphere-bottom speed `slip_mps` and mean `stance_gap_m`. `contact_fraction` measures time in contact. Gaps use the nearest terrain scan point below the sphere and can be inaccurate near step edges. Means without samples are omitted.
+- `Terrain/<name>/episodes` counts completed episodes by starting terrain in each logging window. The first episode for each robot is excluded because training randomizes its initial age. When the count is positive, `survival_rate` measures reaching the time limit without a fall or a numerical failure. `fall_rate` counts base contact or excessive tilt. `invalid_rate` counts non-finite observations or rewards and takes precedence over falls. Survival alone does not establish tracking accuracy.
+
+For 8,192 environments and 12 steps per environment, add `--num_envs 8192 agent.num_steps_per_env=12` to the training command. The command schedule automatically follows the rollout length.
+
+#### Base clearance during training
+
+All three tasks scale both velocity tracking rewards and the positive Trot, diagonal support and swing time rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.30 m on flat ground and 0.26 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
+
+#### Thigh posture and stance slip
+
+All three tasks use 21 environment reward terms. The following two penalties apply both at rest and in motion.
+
+- `thigh_posture` has weight -0.3. Sum the squared excess of each thigh’s absolute deviation from its default angle beyond 0.55 rad on flat ground or 0.75 rad on stairs.
+- `feet_slip` has weight -0.2. For feet with vertical contact force above 1 N, sum squared horizontal speeds at the estimated sole contact points, capping each speed at 0.5 m/s. The existing `feet_regulation` term still limits near-ground motion.
+
+#### Foot contact rewards
+
+All three tasks enable these terms by default. Weights follow the terrain under the base. The plane task and the outer border use flat weights. The forward command scales the terms from zero at or below 0.15 m/s to full weight at 0.30 m/s, with linear interpolation in between.
+
+| Reward | Flat | Ascending | Descending |
+| --- | ---: | ---: | ---: |
+| `trot_gait_reward` | +0.8 | +0.4 | +0.5 |
+| `diagonal_sync_reward` | +0.4 | +0.2 | +0.25 |
+| `bound_penalty` | -1.0 | -0.4 | -0.6 |
+| `feet_air_time` | +0.1 | +0.1 | +0.1 |
+| `all_feet_air_penalty` | -0.2 | -0.05 | -0.1 |
+| `gait_symmetry` | -0.2 | -0.1 | -0.1 |
+
+During straight travel, `gait_symmetry` compares left and right contact fractions separately for the front and rear legs using exponential smoothing with a 0.6 s time constant. Only differences beyond 10 percentage points incur a penalty. A lateral command magnitude of at least 0.1 m/s or yaw command magnitude of at least 0.15 rad/s clears the history and suspends this term.
+
+The diagonal sync bonus pays 25% for three-foot support and 100% for a single diagonal pair. The same pair earns credit for up to 0.30 s. A correctly timed switch also earns the Trot bonus.
+
+Contact requires more than 1 N of net foot force. State changes require two consecutive samples. Alternating diagonal supports 0.10–0.50 s apart earn a bonus for up to 0.30 s per switch. Front-only or rear-only paired support and full flight incur separate penalties. On touchdown after a complete 0.15–0.25 s swing, each foot earns half of the air-time bonus, capped at two feet per step. Each term appears under `Episode_Reward/` independently of optional AMP.
+
+#### Adversarial gait training
+
+All three tasks support the optional `--gait_amp` flag. The discriminator compares eight frames of relative foot heights with procedural four-beat walks and diagonal trots. At 0.5 m/s the reference targets about 45 mm of lift for both front and rear feet. These are synthetic targets. No motion capture is bundled.
+
+```bash
+./go2_rl_lab.sh --train --task go2-mixed-moe-cts --viz none --logger tensorboard --gait_amp --gait_amp_weight 0.6
+```
+
+On flat ground, 35% of ordinary command samples target straight travel at 0.25–1.0 m/s within curriculum limits. Standstill and limit commands retain their probabilities. The style bonus applies only on flat ground at 0.2–1.2 m/s forward, with lateral speed up to 0.25 m/s and yaw rate up to 0.5 rad/s in magnitude. Its default maximum is 0.6 per second.
+
+To fine-tune, add `--resume --checkpoint /path/to/model_N.pt` for the same task. Repeat the gait flags on resume. Older checkpoints start a new discriminator. Playback needs no extra flags. Check `AMP/active_fraction`, `AMP/style` and `AMP/discriminator_loss` alongside per-foot lift, slip and speed tracking at matched commands.
+
+#### Enhanced Go2 domain randomization
+
+All three training tasks accept `--dr_profile enhanced`. The default is `baseline`. Select the profile again on resume. Only newly launched training runs use the changes. Enhanced runs use the suffix `dr_enhanced` unless you supply a run name.
+
+```bash
+./go2_rl_lab.sh --train --task go2-mixed-moe-cts --num_envs 8192 --max_iterations 60000 --viz none --logger tensorboard --dr_profile enhanced
+```
+
+The ranges below are simulation priors pending hardware calibration. Edit [domain_randomization.py](source/go2_rl_lab/go2_rl_lab/tasks/mixed/domain_randomization.py) and inspect the resolved configuration in the run's `params/env.yaml`.
+
+- At startup, base mass receives a uniform offset within ±1.5 kg. Other bodies retain independent 90–110% mass scaling with proportional inertia. Each reset samples Kp in 20–30 and Kd in 0.4–0.6.
+- At startup, each joint in each environment independently samples a strength multiplier of 0.85–1.15, Coulomb friction of 0.01–0.15 N·m, viscous friction of 0–0.02 N·m·s/rad and added joint inertia of 0.008–0.012 kg·m². The motor scales saturated drive torque before subtracting friction. Engine joint friction is zeroed while surface randomization stays active.
+- At reset, each angular velocity, projected gravity, joint position and joint velocity term in `policy` and `single_obs` independently samples a delay of 0 or 1 control step (0 or 20 ms by default). This adds to the existing action delay. Commands, previous actions and critic inputs retain their original settings.
+
 #### 📋 Tasks
 
 Use `./go2_rl_lab.sh --list` to list all registered tasks:
 
 | Task ID | Algorithm | Terrain and commands |
 | --- | --- | --- |
-| `go2-mixed` | PPO | Mixed flat, wave, slope, stair, obstacle, tyre, and small-column terrains; terrain-dependent velocity limits and command curricula |
+| `go2-mixed` | PPO | Training shifts from flat ground to stairs in five stages with terrain-specific velocity limits and command curricula. Default playback uses one column per terrain. |
 | `go2-mixed-moe-cts` | MoE-CTS | Same mixed environment; privileged teacher and eight-expert student with a 3:1 teacher/student environment split |
 | `go2-flat` | PPO | Plane with the mixed reward set; fixed `v_x/v_y ∈ [-1, 1] m/s`, `yaw_rate ∈ [-2, 2] rad/s`, and no command-range curriculum |
+
+#### Proprioceptive stair curriculum
+
+Both mixed tasks start at levels 0–1. The ten stair height bands have boundaries at 5, 7, 9, 11, 13, 15, 16, 17, 18, 20 and 22 cm. Tread width is configured at 0.31 m. Flat environments keep their level.
+
+| Starting iteration | Flat | Ascending | Descending |
+| --- | ---: | ---: | ---: |
+| 0 | 80% | 10% | 10% |
+| 3,000 | 60% | 20% | 20% |
+| 6,000 | 40% | 30% | 30% |
+| 10,000 | 20% | 40% | 40% |
+| 20,000 | 10% | 45% | 45% |
+
+The terrain grid stays fixed. At the next reset, each robot receives its stage assignment, rounded to whole environments. Resumed runs use the restored iteration. Environments moving onto stairs start a new success window. TensorBoard reports current assignment shares under `Terrain_Levels/<terrain>/fraction`. Playback and the standalone flat task keep fixed assignments.
+
+| Starting iteration | Forward (m/s) | Lateral (m/s) | Yaw (rad/s) |
+| --- | --- | --- | --- |
+| 0 | 0.2 to 0.4 | ±0.05 | ±0.1 |
+| 2,000 | 0.2 to 0.6 | ±0.1 | ±0.2 |
+| 5,000 | 0.1 to 0.8 | ±0.2 | ±0.3 |
+| 10,000 | 0.1 to 1.0 | ±0.3 | ±0.5 |
+| 20,000 | -0.2 to 1.0 | ±0.3 | ±0.6 |
+
+- Ascending stairs cap yaw at ±0.5 rad/s. Descending stairs cap forward speed at 0.7 m/s, lateral speed at ±0.2 m/s and yaw at ±0.4 rad/s. Training keeps stop samples and disables limit-command samples. Playback requests 1.0 m/s forward on flat ground and ascending stairs and 0.7 m/s on descending stairs.
+- Each environment skips its first episode. Success requires reaching the stair boundary (at least 4 m from the center along either horizontal axis), surviving to timeout without a failure and keeping mean absolute body-frame forward velocity error below 0.3 m/s. A win with at least four successes in the last five episodes triggers promotion. A loss with at most one success in five triggers demotion. Either decision clears the window.
+- All tasks omit `lin_vel_z_l2` and `base_height_l2` and their weight schedules. Other reward terms remain active.
 
 #### 📊 RoboGauge Evaluation
 
@@ -211,6 +303,8 @@ The client connects to `127.0.0.1`, so the server and training process must shar
 # Override ports for concurrent Rerun sessions
 ./go2_rl_lab.sh --play --task go2-mixed-moe-cts --checkpoint /path/to/model_500.pt --viz rerun --rerun-web-port 9091 --rerun-grpc-port 9092
 ```
+
+The project CLI prioritizes this checkout for task discovery, training and playback, even if another checkout is installed. Mixed playback prints the active terrain names and defaults to one column each of `stairs_up`, `stairs_down` and `flat`. Use `--num_envs 30` to cover all ten levels.
 
 - Without `--checkpoint`, playback loads the latest matching checkpoint in the experiment directory
 - Available visualizers are `newton_gl`, `rerun`, `viser`, `kit`, `newton_rtx`, and `none`; separate multiple visualizers with commas

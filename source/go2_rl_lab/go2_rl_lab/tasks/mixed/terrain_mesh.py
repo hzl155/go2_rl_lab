@@ -364,7 +364,7 @@ class MixedMeshTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
     def _get_terrain_mesh(self, difficulty: float, cfg: SubTerrainBaseCfg):
         work_cfg = copy.deepcopy(cfg)
         if isinstance(work_cfg, terrain_gen.HfPyramidStairsTerrainCfg):
-            mesh, origin = _stairs_mesh(difficulty, work_cfg)
+            mesh, origin = _stairs_mesh(self._stair_difficulty(difficulty), work_cfg)
         elif isinstance(work_cfg, terrain_gen.HfDiscreteObstaclesTerrainCfg):
             mesh, origin = _box_obstacle_mesh(difficulty, work_cfg)
         elif isinstance(work_cfg, DirectMeshTerrainCfg):

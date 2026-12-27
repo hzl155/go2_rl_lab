@@ -44,6 +44,12 @@ parser.add_argument(
     default=None,
     help="Physics preset. Defaults to Newton MuJoCo-Warp.",
 )
+parser.add_argument(
+    "--dr_profile", choices=("baseline", "enhanced"), default="baseline",
+    help="Go2 domain randomization profile for training.",
+)
+parser.add_argument("--gait_amp", action="store_true", help="Train with the Go2 adversarial gait prior.")
+parser.add_argument("--gait_amp_weight", type=float, default=0.6, help="Maximum gait reward per second.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 parser.add_argument(
@@ -85,6 +91,7 @@ if args_cli.video:
     video_utils.configure_video_writer()
 
 import go2_rl_lab.tasks  # ruff: ignore[unused-import]
+from go2_rl_lab.utils.training_metrics import TrainingMetrics
 import gymnasium as gym
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab_newton.physics import NewtonCfg
@@ -119,6 +126,23 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg) -> None:
     agent_cfg.max_iterations = (
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
     )
+
+    if args_cli.dr_profile == "enhanced":
+        from go2_rl_lab.tasks.mixed.domain_randomization import configure_enhanced_dr
+
+        configure_enhanced_dr(env_cfg)
+        if not agent_cfg.run_name:
+            agent_cfg.run_name = "dr_enhanced"
+
+    if args_cli.gait_amp:
+        env_cfg.commands.base_velocity.forward_gait_prob = 0.35
+        if not 0 < args_cli.gait_amp_weight < float("inf"):
+            parser.error("--gait_amp_weight must be positive and finite")
+        if not agent_cfg.run_name:
+            agent_cfg.run_name = "gait_amp"
+
+    # Keep the command schedule in PPO iterations when rollout length changes.
+    env_cfg.commands.base_velocity.num_steps_per_iter = agent_cfg.num_steps_per_env
 
     # set the environment seed
     # note: certain randomizations occur in the environment initialization so we set the seed here
@@ -195,9 +219,18 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
 
         agent_cfg_dict = agent_cfg.to_dict()
 
+        if args_cli.gait_amp:
+            agent_cfg_dict["gait_amp_weight"] = args_cli.gait_amp_weight
+
         # create runner from rsl-rl
         runner_class = resolve_callable(agent_cfg.class_name)
         runner: BaseRunner = runner_class(env, agent_cfg_dict, log_dir=log_dir, device=agent_cfg.device)
+        if args_cli.gait_amp:
+            from go2_rl_lab.utils.gait_amp import GaitAMP
+
+            runner.motion_prior = GaitAMP(env.unwrapped, args_cli.gait_amp_weight)
+        if not runner.logger.disable_logs:
+            runner.logger.window_metrics = TrainingMetrics(env.unwrapped, runner.logger.env_groups)
         # write git state to logs
         runner.add_git_repo_to_log(__file__)
         # load the checkpoint
@@ -208,6 +241,8 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
             # iteration-based curriculum continue instead of restarting.
             completed_iterations = runner.current_learning_iteration + 1
             env.unwrapped.common_step_counter = completed_iterations * agent_cfg.num_steps_per_env
+            # Refresh reward weights and velocity ranges before collecting the first rollout.
+            env.reset()
             print(
                 "[INFO]: Restored environment curriculum progress: "
                 f"iteration={completed_iterations}, common_step_counter={env.unwrapped.common_step_counter}"

@@ -66,15 +66,25 @@ def _sample_disjoint_intervals(
     device: str,
 ) -> torch.Tensor:
     """Sample from ``[cfg_min, -limit] U [limit, cfg_max]``."""
-    width_negative = torch.nn.functional.relu(-limit_bound - cfg_min)
-    width_positive = torch.nn.functional.relu(cfg_max - limit_bound)
-    total_width = width_negative + width_positive + 1.0e-6
-    uniform_sample = torch.rand(len(env_ids), device=device) * total_width
-    return torch.where(
-        uniform_sample < width_negative,
-        cfg_min + uniform_sample,
-        cfg_max - width_positive + (uniform_sample - width_negative),
+    # Intersect each half with the configured interval, including one-sided ranges.
+    negative_end = torch.minimum(-limit_bound, cfg_max)
+    positive_start = torch.maximum(limit_bound, cfg_min)
+    width_negative = (negative_end - cfg_min).clamp_min(0.0)
+    width_positive = (cfg_max - positive_start).clamp_min(0.0)
+    total_width = width_negative + width_positive
+    uniform = torch.rand(len(env_ids), device=device)
+    offset = uniform * total_width
+    sample = torch.where(
+        offset < width_negative,
+        cfg_min + offset,
+        positive_start + (offset - width_negative),
     )
+
+    # A collapsed interval has no density to sample. Use the greatest attainable
+    # magnitude, breaking ties uniformly so symmetric commands stay unbiased.
+    use_min = (cfg_min.abs() > cfg_max.abs()) | ((cfg_min.abs() == cfg_max.abs()) & (uniform < 0.5))
+    endpoint = torch.where(use_min, cfg_min, cfg_max)
+    return torch.where(total_width > 0, sample.clamp(min=cfg_min, max=cfg_max), endpoint)
 
 
 def _sample_single_interval(
@@ -100,6 +110,10 @@ class RLGymVelCommand(CommandTerm):
             raise ValueError("visualizer_max_speed must be positive.")
         self.commands_xy_accumulation = torch.zeros(self.num_envs, 2, dtype=torch.float, device=self.device)
         self.max_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        if cfg.track_stair_progress:
+            self.max_axis_distance = torch.zeros_like(self.max_move_distance)
+            self.forward_error_sum = torch.zeros_like(self.max_move_distance)
+            self.tracking_steps = torch.zeros_like(self.max_move_distance)
         self.last_is_limit_vel = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.velocity_command_b = torch.zeros(
             self.num_envs, 3, dtype=torch.float, device=self.device
@@ -178,6 +192,10 @@ class RLGymVelCommand(CommandTerm):
         )
 
     def _update_metrics(self):
+        if self.cfg.track_stair_progress:
+            # Measure the command that governed the preceding physics step.
+            self.forward_error_sum += (self.robot.data.root_lin_vel_b.torch[:, 0] - self.command[:, 0]).abs()
+            self.tracking_steps += 1
         self.max_command_x[:] = self.command_ranges["lin_vel_x"][1]
         self.max_command_y[:] = self.command_ranges["lin_vel_y"][1]
         self.max_command_yaw[:] = self.command_ranges["ang_vel_yaw"][1]
@@ -192,6 +210,10 @@ class RLGymVelCommand(CommandTerm):
         self.time_left[env_ids] = self.cfg.resampling_time
         self.commands_xy_accumulation[env_ids] = 0.0
         self.max_move_distance[env_ids] = 0.0
+        if self.cfg.track_stair_progress:
+            self.max_axis_distance[env_ids] = 0.0
+            self.forward_error_sum[env_ids] = 0.0
+            self.tracking_steps[env_ids] = 0.0
         self.last_is_limit_vel[env_ids] = False
         return super().reset(env_ids)
 
@@ -257,7 +279,7 @@ class RLGymVelCommand(CommandTerm):
                 self.env_command_ranges["ang_vel_yaw"][env_ids, 1],
                 self.device,
             )
-            linear_command_is_large = torch.norm(self.velocity_command_b[env_ids, :2], dim=1) > 0.2
+            linear_command_is_large = torch.norm(self.velocity_command_b[env_ids, :2], dim=1) > self.cfg.linear_deadband
             self.velocity_command_b[env_ids, :2] *= linear_command_is_large.unsqueeze(1)
 
         random_probability = torch.rand(len(env_ids), device=self.device)
@@ -326,6 +348,23 @@ class RLGymVelCommand(CommandTerm):
                 self.velocity_command_b[zero_env_ids] = 0.0
                 self.time_left[zero_env_ids] = next_time_left[zero_mask]
                 self._add_limit_yaw_to_zero_commands(zero_env_ids)
+
+        if self.cfg.forward_gait_prob > 0:
+            # Reserve a fraction of ordinary samples without replacing zero or limit commands.
+            gait = random_probability >= 1 - self.cfg.forward_gait_prob * (1 - max_probability)
+            if self._terrain_lookup is not None:
+                names = self._terrain_lookup.names
+                if "flat" in names:
+                    gait &= self.current_terrain_ids[env_ids] == names.index("flat")
+                else:
+                    gait.zero_()
+            bounds = self.env_command_ranges["lin_vel_x"][env_ids]
+            low = bounds[:, 0].clamp_min(0.25)
+            high = bounds[:, 1].clamp_max(1.0)
+            gait &= high >= low
+            forward = torch.zeros_like(self.velocity_command_b[env_ids])
+            forward[:, 0] = low + torch.rand_like(low) * (high - low)
+            self.velocity_command_b[env_ids] = torch.where(gait[:, None], forward, self.velocity_command_b[env_ids])
 
         self._requested_velocity_command_b[env_ids] = self.velocity_command_b[env_ids]
         self._apply_terrain_command_limits(env_ids)
@@ -465,6 +504,10 @@ class RLGymVelCommand(CommandTerm):
         self.velocity_command_b[env_ids] = torch.clamp(
             self._requested_velocity_command_b[env_ids], min=limits[..., 0], max=limits[..., 1]
         )
+        # A positive training minimum must not turn an explicit stop into forward motion.
+        if self.cfg.track_stair_progress:
+            stopped = (self._requested_velocity_command_b[env_ids, :2] == 0).all(dim=1)
+            self.velocity_command_b[env_ids, :2] *= (~stopped).unsqueeze(1)
         _apply_command_clip_rules(self.velocity_command_b, env_ids, self.cfg.command_clip_rules)
 
     def _apply_limit_commands(self, env_ids: torch.Tensor, velocity_index: torch.Tensor):
@@ -519,10 +562,11 @@ class RLGymVelCommand(CommandTerm):
     def _update_command(self):
         self._update_env_command_ranges()
         self._apply_terrain_command_limits()
-        current_distance = torch.linalg.norm(
-            self.robot.data.root_pos_w.torch[:, :2] - self._env.scene.env_origins[:, :2],
-            dim=1,
-        )
+        offset = self.robot.data.root_pos_w.torch[:, :2] - self._env.scene.env_origins[:, :2]
+        if self.cfg.track_stair_progress:
+            # Square stair rings end at an axis-aligned edge, even on diagonal paths.
+            self.max_axis_distance = torch.maximum(self.max_axis_distance, offset.abs().amax(dim=1))
+        current_distance = torch.linalg.norm(offset, dim=1)
         self.max_move_distance = torch.maximum(self.max_move_distance, current_distance)
 
     def _resample_command(self, env_ids: Sequence[int]):
@@ -610,6 +654,9 @@ class RLGymVelCommandCfg(CommandTermCfg):
     element_names: list[str] = ["lin_vel_x", "lin_vel_y", "ang_vel_z"]
     asset_name: str = "robot"
     dynamic_resample_commands: bool = True
+    linear_deadband: float = 0.2
+    track_stair_progress: bool = False
+    forward_gait_prob: float = 0.0
     limit_vel_invert_when_continuous: bool = True
     zero_command_curriculum: dict | None = {
         "start_iter": 0,

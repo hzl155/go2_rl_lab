@@ -1,0 +1,35 @@
+<mujoco model="go2 scene">
+  <include file="go2.xml" />
+  <!-- Sixteen rises and descents of 0.15 m, with 0.30 m treads and a 1 m landing. -->
+  <statistic center="0 0 0.1" extent="0.8" />
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0" />
+    <rgba haze="0.15 0.25 0.35 1" />
+    <global azimuth="-130" elevation="-20" />
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072" />
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8" width="300" height="300" />
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.0" />
+  </asset>
+  <worldbody>
+    <light pos="6.15 0 6" dir="0 0 -1" directional="true" />
+    <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" />
+    <geom type="box" pos="6.15 0 0.075" size="5.00 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.225" size="4.70 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.375" size="4.40 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.525" size="4.10 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.675" size="3.80 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.825" size="3.50 0.75 0.075" />
+    <geom type="box" pos="6.15 0 0.975" size="3.20 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.125" size="2.90 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.275" size="2.60 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.425" size="2.30 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.575" size="2.00 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.725" size="1.70 0.75 0.075" />
+    <geom type="box" pos="6.15 0 1.875" size="1.40 0.75 0.075" />
+    <geom type="box" pos="6.15 0 2.025" size="1.10 0.75 0.075" />
+    <geom type="box" pos="6.15 0 2.175" size="0.80 0.75 0.075" />
+    <geom type="box" pos="6.15 0 2.325" size="0.50 0.75 0.075" />
+  </worldbody>
+</mujoco>

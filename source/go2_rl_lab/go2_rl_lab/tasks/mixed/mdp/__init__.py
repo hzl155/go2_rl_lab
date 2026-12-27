@@ -33,6 +33,8 @@ from go2_rl_lab.tasks.mixed.mdp.curriculums import (
     gradual_reward_weight_modification,
 )
 
+from go2_rl_lab.tasks.mixed.mdp.gait import FeetSlip, GaitReward
+
 from go2_rl_lab.tasks.mixed.mdp.rewards import (
     ang_vel_xy_l2,
     base_height_l2,
@@ -43,6 +45,7 @@ from go2_rl_lab.tasks.mixed.mdp.rewards import (
     joint_pos_penalty_l1,
     joint_power,
     lin_vel_z_l2,
+    thigh_posture,
     track_ang_vel_z_exp,
     track_lin_vel_xy_exp,
     undesired_contacts,
@@ -63,6 +66,8 @@ from go2_rl_lab.utils.height_scan import (
 )
 
 __all__ = [
+    "FeetSlip",
+    "GaitReward",
     "JointPositionActionCfg",
     "RLGymVelCommandCfg",
     "TerrainLevelsVelGym",
@@ -101,6 +106,7 @@ __all__ = [
     "reset_joints_by_scale",
     "reset_root_state_uniform",
     "time_out",
+    "thigh_posture",
     "track_ang_vel_z_exp",
     "track_lin_vel_xy_exp",
     "undesired_contacts",

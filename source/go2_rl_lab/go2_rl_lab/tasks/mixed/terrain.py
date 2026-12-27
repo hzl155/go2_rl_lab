@@ -34,7 +34,17 @@ class PerSubTerrainSlopeThresholdGenerator(TerrainGenerator):
             if hasattr(sub_cfg, "border_width"):
                 sub_cfg.border_width = border_width
 
+    def _stair_difficulty(self, difficulty: float) -> float:
+        """Map uniform row difficulty to the configured stair height bands."""
+        heights = self.cfg.stair_height_edges
+        if not heights:
+            return difficulty
+        height = np.interp(difficulty, np.linspace(0.0, 1.0, len(heights)), heights)
+        return float((height - heights[0]) / (heights[-1] - heights[0]))
+
     def _get_terrain_mesh(self, difficulty, cfg):
+        if isinstance(cfg, terrain_gen.HfPyramidStairsTerrainCfg):
+            difficulty = self._stair_difficulty(difficulty)
         override = getattr(cfg, "slope_threshold_override", None)
         stride = int(getattr(self.cfg, "mesh_simplification_stride", 1))
         stairs_representation = getattr(self.cfg, "stairs_representation", "heightfield")
@@ -524,6 +534,7 @@ class Go2TerrainGeneratorCfg(terrain_gen.TerrainGeneratorCfg):
 
     class_type: type = PerSubTerrainSlopeThresholdGenerator
     sub_terrain_border_width: float | None = None
+    stair_height_edges: tuple[float, ...] = ()
     # Keep the native 10 cm height-field mesh. Coarsening stair and obstacle
     # meshes changes Newton contact-force statistics at sharp boundaries.
     mesh_simplification_stride: int = 1
@@ -592,7 +603,9 @@ class RoughSlopeTerrainCfg(terrain_gen.HfPyramidSlopedTerrainCfg):
 
 
 # Shared RobotLab terrain configuration for the mixed-terrain task.
+STAIR_HEIGHT_EDGES = (0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.16, 0.17, 0.18, 0.20, 0.22)
 MIXED_TERRAIN_CFG = Go2TerrainGeneratorCfg(
+    stair_height_edges=STAIR_HEIGHT_EDGES,
     size=(9.0, 9.0),
     border_width=25.0,
     sub_terrain_border_width=0.5,
@@ -607,34 +620,10 @@ MIXED_TERRAIN_CFG = Go2TerrainGeneratorCfg(
     use_cache=False,
     curriculum=True,
     sub_terrains={
-        "wave": with_slope_threshold(
-            WaveTerrainCfg(proportion=0.05),
-            10.0,  # effectively disable slope correction for wave terrain
-        ),
-        "slope_up": with_slope_threshold(
-            terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
-                proportion=0.10,
-                slope_range=(0.1, 0.568),
-                platform_width=3.0,
-            ),
-            10.0,  # effectively disable slope correction for slope-up terrain
-        ),
-        "slope_down": with_slope_threshold(
-            terrain_gen.HfPyramidSlopedTerrainCfg(
-                proportion=0.10,
-                slope_range=(0.1, 0.568),
-                platform_width=3.0,
-            ),
-            10.0,  # effectively disable slope correction for slope-down terrain
-        ),
-        "rough_slope": with_slope_threshold(
-            RoughSlopeTerrainCfg(proportion=0.05),
-            10.0,  # effectively disable slope correction for rough-slope terrain
-        ),
         "stairs_up": with_slope_threshold(
             terrain_gen.HfInvertedPyramidStairsTerrainCfg(
-                proportion=0.25,
-                step_height_range=(0.05, 0.257),
+                proportion=0.40,
+                step_height_range=(STAIR_HEIGHT_EDGES[0], STAIR_HEIGHT_EDGES[-1]),
                 step_width=0.31,
                 platform_width=3.0,
             ),
@@ -642,26 +631,13 @@ MIXED_TERRAIN_CFG = Go2TerrainGeneratorCfg(
         ),
         "stairs_down": with_slope_threshold(
             terrain_gen.HfPyramidStairsTerrainCfg(
-                proportion=0.10,
-                step_height_range=(0.05, 0.257),
+                proportion=0.40,
+                step_height_range=(STAIR_HEIGHT_EDGES[0], STAIR_HEIGHT_EDGES[-1]),
                 step_width=0.31,
                 platform_width=3.0,
             ),
             0.25,  # preserve sharp stair edges with approximately 14.0-degree correction
         ),
-        "obstacles": with_slope_threshold(
-            terrain_gen.HfDiscreteObstaclesTerrainCfg(
-                proportion=0.10,
-                obstacle_width_range=(1.0, 2.0),
-                obstacle_height_range=(0.05, 0.275),
-                num_obstacles=20,
-                platform_width=3.0,
-            ),
-            0.25,  # preserve obstacle edges with approximately 14.0-degree correction
-        ),
-        # Mesh terrains: height-field slope correction does not apply.
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.15),
-        "wheels": WheelsTerrainCfg(proportion=0.05),
-        "small_squares": SmallSquaresTerrainCfg(proportion=0.05),
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.20),
     },
 )

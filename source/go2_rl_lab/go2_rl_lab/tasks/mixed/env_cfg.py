@@ -146,7 +146,7 @@ class RobotSceneCfg(InteractiveSceneCfg):
         prim_path="/World/ground",
         terrain_type="generator",
         terrain_generator=MIXED_TERRAIN_CFG,
-        max_init_terrain_level=5,
+        max_init_terrain_level=1,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="average",
@@ -304,25 +304,34 @@ class EventCfg:
     )
 
 
+STAIR_COMMAND_LIMITS = {
+    "flat": {"lin_vel_x": (-0.5, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "stairs_up": {"lin_vel_x": (-0.2, 1.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.5, 0.5)},
+    "stairs_down": {"lin_vel_x": (-0.2, 0.7), "lin_vel_y": (-0.2, 0.2), "ang_vel_yaw": (-0.4, 0.4)},
+}
+
+
 @configclass
 class CommandsCfg:
-    """Command specifications for the MDP."""
+    """Forward-biased stair training with independent lateral and yaw sampling."""
 
     base_velocity = mdp.RLGymVelCommandCfg(
-        limit_vel_curriculum=[
-            {
-                "iter": 0,
-                "lin_vel_x": [-1, 1],
-                "lin_vel_y": [-1, 1],
-                "ang_vel_yaw": [-1, 0, 1],
-            },
-            {
-                "iter": 25000,
-                "lin_vel_x": [-1, 1],
-                "lin_vel_y": [0],
-                "ang_vel_yaw": [-1, 0, 1],
-            },
+        ranges=mdp.RLGymVelCommandCfg.Ranges(
+            lin_vel_x=(0.2, 0.4), lin_vel_y=(-0.05, 0.05), ang_vel_yaw=(-0.1, 0.1),
+        ),
+        command_range_curriculum=[
+            {"iter": 2000, "lin_vel_x": (0.2, 0.6), "lin_vel_y": (-0.1, 0.1), "ang_vel_yaw": (-0.2, 0.2)},
+            {"iter": 5000, "lin_vel_x": (0.1, 0.8), "lin_vel_y": (-0.2, 0.2), "ang_vel_yaw": (-0.3, 0.3)},
+            {"iter": 10000, "lin_vel_x": (0.1, 1.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.5, 0.5)},
+            {"iter": 20000, "lin_vel_x": (-0.2, 1.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.6, 0.6)},
         ],
+        terrain_max_command_ranges=STAIR_COMMAND_LIMITS,
+        dynamic_resample_commands=False,
+        linear_deadband=0.0,
+        track_stair_progress=True,
+        limit_vel_prob=0.0,
+        limit_vel_curriculum=[],
+        limit_ang_vel_at_zero_command_prob=0.0,
     )
 
 
@@ -467,6 +476,15 @@ class ObservationsCfg:
     single_obs: SingleObsCfg = SingleObsCfg()
 
 
+def _gait_term(score: str, *, flat: float, stairs_up: float, stairs_down: float) -> RewTerm:
+    """Keep the signed terrain weights in the saved task configuration."""
+    return RewTerm(
+        func=mdp.GaitReward,
+        weight=1.0,
+        params={"score": score, "weights": {"flat": flat, "stairs_up": stairs_up, "stairs_down": stairs_down}},
+    )
+
+
 @configclass
 class RewardsCfg:
     """Reward terms for the MDP."""
@@ -483,8 +501,26 @@ class RewardsCfg:
         params={"command_name": "base_velocity", "std": 0.5},
     )
 
+    # Contact-based gait shaping
+    trot_gait_reward = _gait_term("trot", flat=0.8, stairs_up=0.4, stairs_down=0.5)
+    diagonal_sync_reward = _gait_term("diagonal_sync", flat=0.4, stairs_up=0.2, stairs_down=0.25)
+    bound_penalty = _gait_term("bound", flat=-1.0, stairs_up=-0.4, stairs_down=-0.6)
+    feet_air_time = _gait_term("air_time", flat=0.1, stairs_up=0.1, stairs_down=0.1)
+    all_feet_air_penalty = _gait_term("all_air", flat=-0.2, stairs_up=-0.05, stairs_down=-0.1)
+
+    gait_symmetry = _gait_term("symmetry", flat=-0.2, stairs_up=-0.1, stairs_down=-0.1)
+    feet_slip = RewTerm(func=mdp.FeetSlip, weight=-0.2, params={"speed_cap": 0.5})
+    thigh_posture = RewTerm(
+        func=mdp.thigh_posture,
+        weight=-0.3,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_thigh_joint"),
+            "flat_tolerance": 0.55,
+            "stair_tolerance": 0.75,
+        },
+    )
+
     # Regularization rewards
-    lin_vel_z_l2 = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     ang_vel_xy_l2 = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
     joint_acc_l2 = RewTerm(
         func=mdp.clipped_joint_acc_l2,
@@ -503,17 +539,6 @@ class RewardsCfg:
         func=mdp.joint_torques_l2,
         weight=preset(default=-6e-5, isaacsim_physx=-1.0e-4, newton_mjwarp=-6e-5),
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=JOINT_NAMES)},
-    )
-    base_height_l2 = RewTerm(
-        func=mdp.base_height_l2,
-        weight=-1.0,
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names=BASE_LINK_NAME),
-            "target_height": BASE_HEIGHT_TARGET,
-            "sensor_cfg": SceneEntityCfg("height_scanner"),
-            "x_range": BASE_HEIGHT_SCAN_X_RANGE,
-            "y_range": BASE_HEIGHT_SCAN_Y_RANGE,
-        },
     )
     action_rate_l2 = RewTerm(
         func=mdp.clipped_action_rate_l2,
@@ -595,32 +620,20 @@ class TerminationsCfg:
 class CurriculumCfg:
     """Curriculum terms for the MDP."""
 
-    terrain_levels = CurrTerm(func=mdp.TerrainLevelsVelGym)
-    base_linear_velocity_z = CurrTerm(
-        func=mdp.gradual_reward_weight_modification,
-        params={
-            "term_name": "lin_vel_z_l2",
-            "initial_weight": -2.0,
-            "final_weight": 0.0,
-            "start_it": 0,
-            "end_it": 1500,
-        },
-    )
-    base_height = CurrTerm(
-        func=mdp.gradual_reward_weight_modification,
-        params={
-            "term_name": "base_height_l2",
-            "initial_weight": -1.0,
-            "final_weight": -10.0,
-            "start_it": 0,
-            "end_it": 5000,
-        },
+    # (first iteration, flat fraction). Split the remaining environments equally.
+    terrain_levels = CurrTerm(
+        func=mdp.TerrainLevelsVelGym,
+        params={"stages": [(0, 0.8), (3000, 0.6), (6000, 0.4), (10000, 0.2), (20000, 0.1)]},
     )
 
 
 @configclass
 class RobotEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the locomotion velocity-tracking environment."""
+
+    full_reward_height_flat: float = 0.30
+    full_reward_height_stairs: float = 0.26
+    # Base clearance in meters for full tracking and positive gait rewards.
 
     terrain_backend: str = "mesh"
     """Default terrain collision backend, overridable with ``GO2_MIXED_TERRAIN``."""
@@ -677,12 +690,12 @@ class RobotEnvCfg(ManagerBasedRLEnvCfg):
 class RobotPlayEnvCfg(RobotEnvCfg):
     """Deterministic playback over a configurable subset of the mixed terrains."""
 
-    play_terrain_proportions: dict[str, float] | None = None
+    play_terrain_proportions: dict[str, float] | None = {"stairs_up": 1.0, "stairs_down": 1.0, "flat": 1.0}
     """Playback sub-terrain weights keyed by terrain name.
 
     Only the listed terrains are generated, and the weights are quantized into
-    whole columns, so ``{"flat": 0.75, "wheels": 0.25}`` yields three flat
-    columns and one wheels column. ``None`` keeps every sub-terrain with one
+    whole columns, so ``{"flat": 0.75, "stairs_down": 0.25}`` yields three flat
+    columns and one descending stair column. ``None`` keeps every sub-terrain with one
     column each.
     """
 
@@ -699,16 +712,16 @@ class RobotPlayEnvCfg(RobotEnvCfg):
             terrain_generator.num_rows = 10
             configure_play_sub_terrains(terrain_generator, self.play_terrain_proportions)
             self.scene.terrain.max_init_terrain_level = terrain_generator.num_rows - 1
-        # Hold the maximum forward command so that terrain_max_command_ranges
-        # clamps the speed per terrain (3.0 on flat, 1.5 on wheels).
+        # Evaluate at the final forward command, capped at 0.7 m/s downhill.
         self.commands.base_velocity = mdp.RLGymVelCommandCfg(
             asset_name="robot",
             ranges=mdp.RLGymVelCommandCfg.Ranges(
-                lin_vel_x=(3.0, 3.0),
+                lin_vel_x=(1.0, 1.0),
                 lin_vel_y=(0.0, 0.0),
                 ang_vel_yaw=(0.0, 0.0),
             ),
             dynamic_resample_commands=False,
+            terrain_max_command_ranges=STAIR_COMMAND_LIMITS,
             command_range_curriculum=[],
             # The hold combo (1, 0, 0) requires a zero direction code for lin_vel_y.
             limit_vel_curriculum=[

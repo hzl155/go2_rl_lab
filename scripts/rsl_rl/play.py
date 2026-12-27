@@ -140,6 +140,10 @@ def main() -> None:
         entry_point_key="play_env_cfg_entry_point",
         physics=args_cli.physics,
     )
+    generator = env_cfg.scene.terrain.terrain_generator
+    if generator is not None:
+        active = [name for name, cfg in generator.sub_terrains.items() if cfg.proportion > 0]
+        print(f"[INFO] Playback terrains ({generator.num_rows} x {generator.num_cols}): {', '.join(active)}")
     env_cfg.scene.robot.spawn.visuals_enabled = True
     if isinstance(env_cfg.sim.physics, NewtonCfg):
         env_cfg.sim.physics.load_visual_shapes = True

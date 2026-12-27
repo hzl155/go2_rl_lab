@@ -30,6 +30,7 @@ class BaseRunner(ABC):
         self.alg_cfg = train_cfg["algorithm"]
         self.device = device
         self.env = env
+        self.motion_prior = None
 
         self._configure_multi_gpu()
 
@@ -53,7 +54,8 @@ class BaseRunner(ABC):
             device=self.device,
             env_groups=self._get_logger_env_groups(),
         )
-        self.current_learning_iteration = 0
+        # Checkpoints store the zero-based index of the last completed update.
+        self.current_learning_iteration = -1
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False) -> None:
         """Collect rollouts and update the configured algorithm."""
@@ -71,7 +73,7 @@ class BaseRunner(ABC):
             print(f"Synchronizing parameters for rank {self.gpu_global_rank}...")
             self.alg.broadcast_parameters()
 
-        start_it = self.current_learning_iteration
+        start_it = self.current_learning_iteration + 1
         total_it = start_it + num_learning_iterations
         for it in range(start_it, total_it):
             start = time.time()
@@ -80,6 +82,10 @@ class BaseRunner(ABC):
                     actions = self.alg.act(obs)
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
                     obs, rewards, dones = (obs.to(self.device), rewards.to(self.device), dones.to(self.device))
+                    if self.motion_prior is not None:
+                        rewards = rewards + self.motion_prior.reward(dones)
+                        if self.env.clip_rewards is not None:
+                            rewards.clamp_(-self.env.clip_rewards, self.env.clip_rewards)
                     self.alg.process_env_step(obs, rewards, dones, extras)
                     self.logger.process_env_step(rewards, dones, extras)
 
@@ -89,6 +95,8 @@ class BaseRunner(ABC):
                 self.alg.compute_returns(obs)
 
             loss_dict = self.alg.update()
+            if self.motion_prior is not None:
+                loss_dict.update(self.motion_prior.update())
             stop = time.time()
             learn_time = stop - start
             self.current_learning_iteration = it
@@ -128,13 +136,18 @@ class BaseRunner(ABC):
         final: bool = False,
     ) -> None:
         """Save runner and algorithm state."""
-        torch.save(self._checkpoint_state(infos), path)
+        state = self._checkpoint_state(infos)
+        if self.motion_prior is not None:
+            state["motion_prior"] = self.motion_prior.state_dict()
+        torch.save(state, path)
         saved_iteration = self.current_learning_iteration if iteration is None else iteration
         self._after_save(saved_iteration, final)
 
     def load(self, path: str, load_optimizer: bool = True, map_location: str | None = None) -> dict | None:
         """Restore runner and algorithm state."""
         loaded_dict = torch.load(path, weights_only=False, map_location=map_location)
+        if self.motion_prior is not None and "motion_prior" in loaded_dict:
+            self.motion_prior.load_state_dict(loaded_dict["motion_prior"], load_optimizer)
         return self._load_checkpoint_state(loaded_dict, load_optimizer)
 
     def get_inference_policy(self, device: str | None = None) -> Callable[[TensorDict], torch.Tensor]:

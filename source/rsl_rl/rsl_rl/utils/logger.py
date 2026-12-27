@@ -55,6 +55,7 @@ class Logger:
         if self.log_interval < 1:
             raise ValueError(f"log_interval must be at least 1, got {self.log_interval}.")
         self.metric_averager = MetricAverager()
+        self.window_metrics = None
         self._extra_metric_labels: dict[str, str] = {}
         self._closed = False
 
@@ -101,6 +102,8 @@ class Logger:
     def process_env_step(self, rewards: torch.Tensor, dones: torch.Tensor, extras: dict) -> None:
         """Add metrics from the environment step to the buffers."""
         if self.log_dir is not None and not self.disable_logs:
+            if self.window_metrics is not None:
+                self.window_metrics.update(dones, extras)
             if "episode" in extras:
                 self.ep_extras.append(extras["episode"])
             elif "log" in extras:
@@ -213,6 +216,8 @@ class Logger:
         # first averaging window. The write at step ``log_interval`` below
         # still averages iterations 0 through ``log_interval - 1``.
         if start_it == 0 and it == 1:
+            if self.window_metrics is not None:
+                metrics.update(self.window_metrics.snapshot(reset=False))
             for tag, value in metrics.items():
                 self.writer.add_scalar(tag, value, 0)
 
@@ -220,6 +225,8 @@ class Logger:
         should_write = done_it % self.log_interval == 0 or it >= total_it
         if should_write:
             averaged_metrics = self.metric_averager.mean_and_reset()
+            if self.window_metrics is not None:
+                averaged_metrics.update(self.window_metrics.snapshot())
             for tag, value in averaged_metrics.items():
                 self.writer.add_scalar(tag, value, it)
 
