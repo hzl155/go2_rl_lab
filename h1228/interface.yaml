@@ -1,0 +1,115 @@
+policy_joint_names:
+- FL_hip_joint
+- FL_thigh_joint
+- FL_calf_joint
+- FR_hip_joint
+- FR_thigh_joint
+- FR_calf_joint
+- RL_hip_joint
+- RL_thigh_joint
+- RL_calf_joint
+- RR_hip_joint
+- RR_thigh_joint
+- RR_calf_joint
+default_angles:
+- 0.1
+- 0.8
+- -1.5
+- -0.1
+- 0.8
+- -1.5
+- 0.1
+- 1.0
+- -1.5
+- -0.1
+- 1.0
+- -1.5
+ang_vel_scale: 0.25
+dof_pos_scale: 1.0
+dof_vel_scale: 0.05
+command_scale:
+- 0.5
+- 1.0
+- 1.0
+action_scale: 0.25
+action_clip: 100.0
+simulation_only:
+  kps:
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  - 25.0
+  kds:
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  - 0.5
+  motor:
+    use_torque_speed_curve: true
+    X1: 13.5
+    X2: 30.0
+    Y1: 20.2
+    Y2: 23.4
+deployment_model:
+  onnx_file: policy.onnx
+  torchscript_file: policy.pt
+  single_observation_size: 45
+  actor_observation_size: 450
+  observation_history_length: 10
+  action_size: 12
+  control_dt: 0.02
+  command_kind: command/body/velocity
+  command_elements:
+  - lin_vel_x
+  - lin_vel_y
+  - ang_vel_z
+  depth:
+    mount_xyz_m:
+    - 0.345
+    - 0.0
+    - 0.07
+    downward_pitch_rad: 0.3490658503988659
+    fov_xy_deg:
+    - 89.51
+    - 58.29
+    raw_hw:
+    - 36
+    - 64
+    crop_top_bottom_left_right:
+    - 18
+    - 0
+    - 16
+    - 16
+    max_optical_z_m: 2.5
+    frame_ages:
+    - 35
+    - 30
+    - 25
+    - 20
+    - 15
+    - 10
+    - 5
+    - 0
+    torchscript: ranges [1,576] float32 metres along camera_directions, negative for
+      misses
+    onnx: depth [1,8,18,32] float32 optical Z, blurred, quantized and divided by 255
+  command_observation_scale:
+  - 0.5
+  - 1.0
+  - 1.0

@@ -1,0 +1,8 @@
+Parkour MJLab
+Copyright 2026 yhx1203
+https://github.com/yhx1203/parkour_mjlab
+
+Go2 RL Lab adapts the Go2 camera profile, optical depth preprocessing and
+PIE feature fusion from src/sensors/cref_depth.py, src/sensors/cref_camera.py
+and src/tasks/pie/rl/pie_model.py for Isaac Lab, MoE-CTS and MuJoCo.
+See parkour-mjlab-license.txt for the Apache License, Version 2.0.

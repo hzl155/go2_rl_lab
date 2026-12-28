@@ -23,3 +23,14 @@ gym.register(
         "rsl_rl_cfg_entry_point": "go2_rl_lab.tasks.mixed.rsl_rl_cfg:Go2MoECTSRunnerCfg",
     },
 )
+
+gym.register(
+    id="go2-stairs-vision",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": "go2_rl_lab.tasks.mixed.vision_cfg:VisionEnvCfg",
+        "play_env_cfg_entry_point": "go2_rl_lab.tasks.mixed.vision_cfg:VisionPlayEnvCfg",
+        "rsl_rl_cfg_entry_point": "go2_rl_lab.tasks.mixed.rsl_rl_cfg:Go2VisionRunnerCfg",
+    },
+)

@@ -47,6 +47,7 @@ def export_model_config(
     num_actions: int,
     control_dt: float,
     filename: str = "config.yaml",
+    depth: dict[str, Any] | None = None,
 ) -> str:
     """Write deployment metadata and the original training configs to YAML.
 
@@ -103,6 +104,8 @@ def export_model_config(
             or ["lin_vel_x", "lin_vel_y", "ang_vel_z"]
         ),
     }
+    if depth is not None:
+        deployment_model["depth"] = depth
     command_scale = _nested_value(env_params, "observations", "single_obs", "velocity_commands", "scale")
     if command_scale is None:
         command_scale = _nested_value(env_params, "observations", "policy", "velocity_commands", "scale")

@@ -1,0 +1,58 @@
+control_dt: 0.02
+
+msg_type: "go"     # "hg" or "go"
+imu_type: "torso"    # "torso" or "pelvis"
+
+lowcmd_topic: "rt/lowcmd"
+lowstate_topic: "rt/lowstate"
+# Diagnostic only; null disables optional SportModeState subscription.
+telemetry_sport_topic: "rt/sportmodestate"
+telemetry_force_threshold: 20.0  # raw foot_force units, verify on your robot
+
+policy_path: "{LEGGED_GYM_ROOT_DIR}/../go2_sim2real_dr_v1_19999/policy.pt"
+policy_motor_interface: torque-pd  # software PD during the policy; position-pd uses motor PD
+
+joint2motor_idx: [3,4,5,0,1,2,9,10,11,6,7,8]
+
+kps: [25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25]
+kds: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+default_angles: [  0.1, 0.8, -1.5,
+                  -0.1, 0.8, -1.5,
+                   0.1, 1.0, -1.5,
+                  -0.1, 1.0, -1.5]
+obs_scales_ang_vel: 0.25
+obs_scales_dof_pos: 1.0
+obs_scales_dof_vel: 0.05
+command_scale: [0.5, 1.0, 1.0]
+idle_symmetry: false
+command_calibration: false
+
+# Initial real-robot test: physical velocity command caps before command_scale.
+max_command: [1.0, 1.0, 1.0]  # forward m/s, lateral m/s, yaw rad/s
+max_reverse_speed: 1.0  # m/s at full backward stick
+command_slew: [1.0, 1.0, 1.0]  # vx, vy in m/s^2; yaw in rad/s^2
+remote_deadzone: 0.08
+
+stand_kps: [40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
+stand_kds: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6]
+stand_duration: 2.0
+motor_mode: 1  # Matches local Go2 SDK example and observed live motor states.
+publish_dt: 0.002
+state_timeout: &lowstate_timeout 0.050
+torque_state_timeout: *lowstate_timeout  # Share the normal LowState deadline instead of the SDK default.
+policy_input_timeout: 0.020  # reject old observations even when callbacks are arriving
+command_timeout: 0.080  # Four policy periods. Also bounds the inference worker reply wait.
+connect_timeout: 10.0
+damping_duration: 1.0
+damping_kd: 8.0
+policy_ramp_duration: 1.0
+max_target_velocity: 8.0  # rad/s; limits changes in commanded target.
+max_tilt_radians: 0.85
+stand_joint_tolerance: 0.15  # Required by shared Config. DR V1 ignores this for initial hold and stand-up.
+joint_limits_xml: "{LEGGED_GYM_ROOT_DIR}/resources/robots/go2/go2.xml"
+torch_threads: 1
+control_cpus: null  # Inherit CPUs, then separate policy and I/O if at least four are available.
+
+action_scale: 0.25
+num_actions: 12
+num_obs: 45

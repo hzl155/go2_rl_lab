@@ -46,6 +46,8 @@ class StudentMoEEncoder(nn.Module):
 class ActorCriticMoECTS(nn.Module):
     """Concurrent teacher/student actor-critic with a student MoE encoder."""
 
+    student_encoder_class = StudentMoEEncoder
+
     def __init__(
         self,
         obs: TensorDict,
@@ -86,7 +88,7 @@ class ActorCriticMoECTS(nn.Module):
             MLP(num_critic_obs, latent_dim, teacher_encoder_hidden_dims, activation=activation),
             _make_latent_normalizer(norm_type),
         )
-        self.student_moe_encoder = StudentMoEEncoder(
+        self.student_moe_encoder = self.student_encoder_class(
             expert_num=expert_num,
             input_dim=self.num_actor_obs,
             hidden_dims=student_encoder_hidden_dims,
@@ -180,15 +182,13 @@ class ActorCriticMoECTS(nn.Module):
             latent = self.teacher_encoder(critic_obs)
         else:
             with torch.no_grad():
-                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-                latent, _ = self.student_moe_encoder(actor_obs)
+                latent, _, _ = self.encode_student(obs)
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
         return self._distribution().sample()
 
     def act_inference(self, obs: TensorDict) -> torch.Tensor:
         single_obs = self.single_obs_normalizer(obs["single_obs"])
-        actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-        latent, _ = self.student_moe_encoder(actor_obs)
+        latent, _, _ = self.encode_student(obs)
         actor_output = self.actor(torch.cat([latent, single_obs], dim=-1))
         return actor_output[..., 0, :] if self.state_dependent_std else actor_output
 
@@ -197,9 +197,17 @@ class ActorCriticMoECTS(nn.Module):
         if is_teacher:
             latent = self.teacher_encoder(critic_obs)
         else:
-            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-            latent, _ = self.student_moe_encoder(actor_obs)
+            with torch.no_grad():
+                latent, _, _ = self.encode_student(obs)
         return self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
+
+    def encode_student(
+        self, obs: TensorDict, *, training_targets: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
+        """Return the student latent, expert weights and any weighted auxiliary losses."""
+        history = self.actor_obs_normalizer(self.get_actor_obs(obs))
+        latent, weights = self.student_moe_encoder(history)
+        return latent, weights, {}
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
         return torch.cat([obs[group] for group in self.obs_groups["policy"]], dim=-1)

@@ -144,10 +144,10 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 
 Common CLI arguments:
 
-- `--task TASK`: required task ID; no default; choices are `{go2-mixed-moe-cts, go2-mixed, go2-flat}`
+- `--task TASK`: required task ID; no default; choices are `{go2-stairs-vision, go2-mixed-moe-cts, go2-mixed, go2-flat}`
 - `--physics {newton_mjwarp,isaacsim_physx}`: physics backend; defaults to Newton MuJoCo-Warp
 - `--viz NAME`: select a visualizer, such as `newton_gl`, `rerun`, or `kit`; visualization is disabled by default
-- `--num_envs N`, `--max_iterations N`, `--seed N`: environment count, learning iterations, and seed; all training tasks default to 16384 environments
+- `--num_envs N`, `--max_iterations N`, `--seed N`: environment count, learning iterations, and seed; the visual task defaults to 1024 environments and the others to 16384
 - `--experiment_name NAME`, `--run_name NAME`: experiment directory and run suffix
 - `--resume`, `--load_run RUN`, `--checkpoint PATH`: checkpoint loading controls
 - `--logger {tensorboard,wandb,swanlab}`, `--log_project_name NAME`: training logger and remote project; defaults to tensorboard. Install the selected optional client
@@ -167,18 +167,18 @@ For 8,192 environments and 12 steps per environment, add `--num_envs 8192 agent.
 
 #### Base clearance during training
 
-All three tasks scale both velocity tracking rewards and the positive Trot, diagonal support and swing time rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.30 m on flat ground and 0.26 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
+All tasks scale both velocity tracking rewards and the positive Trot, diagonal support and swing time rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.30 m on flat ground and 0.26 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
 
 #### Thigh posture and stance slip
 
-All three tasks use 21 environment reward terms. The following two penalties apply both at rest and in motion.
+All tasks use 21 environment reward terms. The following two penalties apply both at rest and in motion.
 
 - `thigh_posture` has weight -0.3. Sum the squared excess of each thigh’s absolute deviation from its default angle beyond 0.55 rad on flat ground or 0.75 rad on stairs.
 - `feet_slip` has weight -0.2. For feet with vertical contact force above 1 N, sum squared horizontal speeds at the estimated sole contact points, capping each speed at 0.5 m/s. The existing `feet_regulation` term still limits near-ground motion.
 
 #### Foot contact rewards
 
-All three tasks enable these terms by default. Weights follow the terrain under the base. The plane task and the outer border use flat weights. The forward command scales the terms from zero at or below 0.15 m/s to full weight at 0.30 m/s, with linear interpolation in between.
+All tasks enable these terms by default. Weights follow the terrain under the base. The plane task and the outer border use flat weights. The forward command scales the terms from zero at or below 0.15 m/s to full weight at 0.30 m/s, with linear interpolation in between.
 
 | Reward | Flat | Ascending | Descending |
 | --- | ---: | ---: | ---: |
@@ -197,7 +197,7 @@ Contact requires more than 1 N of net foot force. State changes require two cons
 
 #### Adversarial gait training
 
-All three tasks support the optional `--gait_amp` flag. The discriminator compares eight frames of relative foot heights with procedural four-beat walks and diagonal trots. At 0.5 m/s the reference targets about 45 mm of lift for both front and rear feet. These are synthetic targets. No motion capture is bundled.
+All tasks support the optional `--gait_amp` flag. The discriminator compares eight frames of relative foot heights with procedural four-beat walks and diagonal trots. At 0.5 m/s the reference targets about 45 mm of lift for both front and rear feet. These are synthetic targets. No motion capture is bundled.
 
 ```bash
 ./go2_rl_lab.sh --train --task go2-mixed-moe-cts --viz none --logger tensorboard --gait_amp --gait_amp_weight 0.6
@@ -209,7 +209,7 @@ To fine-tune, add `--resume --checkpoint /path/to/model_N.pt` for the same task.
 
 #### Enhanced Go2 domain randomization
 
-All three training tasks accept `--dr_profile enhanced`. The default is `baseline`. Select the profile again on resume. Only newly launched training runs use the changes. Enhanced runs use the suffix `dr_enhanced` unless you supply a run name.
+All training tasks accept `--dr_profile enhanced`. The default is `baseline`. Select the profile again on resume. Only newly launched training runs use the changes. Enhanced runs use the suffix `dr_enhanced` unless you supply a run name.
 
 ```bash
 ./go2_rl_lab.sh --train --task go2-mixed-moe-cts --num_envs 8192 --max_iterations 60000 --viz none --logger tensorboard --dr_profile enhanced
@@ -229,11 +229,49 @@ Use `./go2_rl_lab.sh --list` to list all registered tasks:
 | --- | --- | --- |
 | `go2-mixed` | PPO | Training shifts from flat ground to stairs in five stages with terrain-specific velocity limits and command curricula. Default playback uses one column per terrain. |
 | `go2-mixed-moe-cts` | MoE-CTS | Same mixed environment; privileged teacher and eight-expert student with a 3:1 teacher/student environment split |
+| `go2-stairs-vision` | Visual MoE-CTS | Same terrain curriculum with a depth camera and a student that fuses vision and proprioception |
 | `go2-flat` | PPO | Plane with the mixed reward set; fixed `v_x/v_y ∈ [-1, 1] m/s`, `yaw_rate ∈ [-2, 2] rad/s`, and no command-range curriculum |
 
-#### Proprioceptive stair curriculum
+#### Visual stair traversal
 
-Both mixed tasks start at levels 0–1. The ten stair height bands have boundaries at 5, 7, 9, 11, 13, 15, 16, 17, 18, 20 and 22 cm. Tread width is configured at 0.31 m. Flat environments keep their level.
+The [visual student](source/go2_rl_lab/go2_rl_lab/vision) adapts [Parkour MJLab](docs/licenses/parkour-mjlab-notice.txt) Go2 PIE depth processing, a CNN and two Transformer layers. They predict a correction to the 32-dimensional MoE latent from eight depth frames and ten proprioceptive frames. Training retains the shared actor, critic and 3:1 teacher/student split. The student learns from latent distillation and reconstruction of the forward 9 × 11 height scan. TensorBoard logs the latter as `Loss/vision_height_loss` including its 0.01 weight. Heights are training targets only for the student. This uses feed-forward CTS with frame stacks and requires no MJLab installation or PIE weights.
+
+Use a full `go2-mixed-moe-cts` checkpoint for `--init_proprio`. The visual correction starts at zero, the optimizers are new and the curriculum starts at iteration zero. Omit this argument for training from scratch. To continue visual training, use `--resume --checkpoint /path/to/vision/model_N.pt`. The single-input RoboGauge evaluator does not support this task.
+
+Optionally pass a Go2 PIE training checkpoint to `--init_pie` to import its depth CNN, depth token normalization and two attention blocks. This skips PIE's proprioceptive scaling, recurrent state, actor and critic. Omit `--init_pie` if no compatible checkpoint is available. Initialization options apply only to fresh runs.
+
+Append `env.observations.depth.front_depth.params.enhanced_dr=true` to enable additional depth randomization. Each episode samples mount offsets (±2 cm per axis), horizontal FOV error (±3°), latency (0–4 control steps), scale error (±2%), Gaussian noise standard deviation (0–2 cm), and separate invalid-pixel and frame-drop probabilities (0–5% each). Each frame has a 20% chance of a local hole. Dropped frames repeat the last capture. The option defaults to false and is independent of `--dr_profile enhanced`. For a matched comparison, resume the same visual checkpoint with the same seed and iteration count, using separate run names for `true` and `false`. Exported depth inputs stay unchanged.
+
+For a trained controller, add `--vision_only` to freeze the existing teacher, actor, critic and student MoE. Only the new fusion branch receives updates, using the student environments. Keep this flag on resume to continue distillation. Remove it to enable joint PPO and student updates. Checkpoints support both modes. The following example trains only the fusion branch.
+
+```bash
+./go2_rl_lab.sh --train --task go2-stairs-vision --viz none --vision_only \
+  --init_proprio /path/to/proprio/model_29999.pt \
+  --init_pie /path/to/go2_pie/model_6000.pt \
+  --num_envs 1024 --max_iterations 30000 --logger tensorboard \
+  env.scene.terrain.max_init_terrain_level=7 \
+  'env.curriculum.terrain_levels.params.stages=[[0,0.2],[20000,0.1]]' \
+  'env.commands.base_velocity.ranges.lin_vel_x=[0.2,0.6]'
+
+CKPT=/path/to/vision/model_29999.pt
+./go2_rl_lab.sh --play --task go2-stairs-vision --checkpoint "$CKPT" \
+  --num_envs 30 --viz none --export_only
+
+python deploy/deploy_mujoco/deploy_go2.py \
+  --policy "$(dirname "$CKPT")/exported/policy.pt" \
+  --xml deploy/deploy_mujoco/assets/stairs_15cm_16.xml \
+  --command 0.5 0 0 --no-joystick --show-depth
+```
+
+For a controller that already walks stairs, the example starts at levels 0–7 with 40% ascent, 40% descent and 20% flat ground. Omit the three `env.*` arguments for the standard curriculum below. Repeat any overrides on resume.
+
+Use `--viz newton_gl` in place of `--viz none --export_only` to watch Isaac Lab playback. The MuJoCo example has 16 steps up and 16 down, each 15 cm high. Brighter pixels in the overlay indicate farther surfaces. Omit `--show-depth` for headless runs.
+
+The terrain ray camera sits at (0.345, 0, 0.07) m in the base frame and pitches down 20°. Training randomizes the mount by ±1 cm, ±2° roll/yaw and ±10° pitch, with 0–1 control ticks of delay. At 50 Hz, TorchScript accepts a second input of 576 ray lengths in metres along its bundled directions. It projects to optical Z, clips at 2.5 m, applies a 3 × 3 Gaussian blur and stores byte frames. The rays cover rows 18–35 and columns 16–47 of a 36 × 64 image. ONNX takes the full 450-value history and an additional `depth` input shaped `[1, 8, 18, 32]`, sampled at ages 35, 30, …, 0 and divided by 255. Repeat the first depth frame for unavailable history. Reset both histories on episode boundaries.
+
+#### Stair curriculum
+
+All mixed-terrain tasks start at levels 0–1. The ten stair height bands have boundaries at 5, 7, 9, 11, 13, 15, 16, 17, 18, 20 and 22 cm. Tread width is configured at 0.31 m. Flat environments keep their level.
 
 | Starting iteration | Flat | Ascending | Descending |
 | --- | ---: | ---: | ---: |

@@ -37,6 +37,7 @@ The project-owned vector environment wrapper adapts Isaac Lab observations to Te
 
 - `go2-flat`: flat-ground PPO baseline with fixed velocity ranges and mixed-task rewards.
 - `go2-mixed` and `go2-mixed-moe-cts`: mixed-terrain PPO and mixture-of-experts concurrent teacher/student training.
+- `go2-stairs-vision` adds PIE-style front depth and proprioceptive fusion to the MoE-CTS student. Use `--init_proprio` for a fresh run from matching MoE-CTS weights and optionally `--init_pie` for compatible Go2 PIE visual features. Use `--resume` only with a visual checkpoint. With `--vision_only`, verify that the fusion branch updates and the pretrained controller stays frozen. Mirror depth along image width. TorchScript receives an additional 576 ray lengths per control step and ONNX receives normalized depth history shaped `[1, 8, 18, 32]`.
 
 All tasks use body-frame commands `[v_x, v_y, yaw_rate]` in `m/s`, `m/s`, and `rad/s`. Policy observations contain a 45-dimensional frame and ten-frame history. Critic observations and the MoE teacher include privileged simulation state and terrain heights. MuJoCo deployment receives raw velocity commands; TorchScript exports maintain observation history internally.
 

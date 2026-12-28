@@ -84,3 +84,15 @@ class Go2MoECTSRunnerCfg(RslRlMoeCtsRunnerCfg):
         normalize_advantage_per_mini_batch=False,
         symmetry_cfg=MoeCtsSymmetryCfg(),
     )
+
+
+@configclass
+class Go2VisionRunnerCfg(Go2MoECTSRunnerCfg):
+    """Train a depth-conditioned student with the original privileged teacher."""
+
+    class_name = "go2_rl_lab.vision.export:VisionRunner"
+    obs_groups = {"policy": ["policy"], "critic": ["critic"], "depth": ["depth"]}
+    policy = Go2MoECTSRunnerCfg().policy.replace(class_name="go2_rl_lab.vision.policy:VisionActorCritic")
+    algorithm = Go2MoECTSRunnerCfg().algorithm.replace(
+        learning_rate=3.0e-5, student_encoder_learning_rate=1.0e-4,
+    )

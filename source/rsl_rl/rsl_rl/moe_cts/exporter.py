@@ -42,7 +42,7 @@ class TorchMoeCtsHistoryExporter(torch.nn.Module):
         )
         self.register_buffer("obs_history", torch.zeros(1, self.num_actor_obs, dtype=torch.float32))
 
-    def forward(self, single_obs: torch.Tensor) -> torch.Tensor:
+    def _update_history(self, single_obs: torch.Tensor) -> torch.Tensor:
         if single_obs.dim() == 1:
             single_obs = single_obs.unsqueeze(0)
         if single_obs.shape[-1] != self.num_single_obs:
@@ -66,7 +66,10 @@ class TorchMoeCtsHistoryExporter(torch.nn.Module):
             single_offset = single_end
         self.obs_history.copy_(next_history)
 
-        normalized_single_obs = self.single_obs_normalizer(single_obs)
+        return self.single_obs_normalizer(single_obs)
+
+    def forward(self, single_obs: torch.Tensor) -> torch.Tensor:
+        normalized_single_obs = self._update_history(single_obs)
         actor_obs = self.actor_obs_normalizer(self.obs_history)
         latent, _ = self.student_moe_encoder(actor_obs)
         actor_output = self.actor(torch.cat([latent, normalized_single_obs], dim=-1))
@@ -129,21 +132,25 @@ class OnnxMoeCtsExporter(torch.nn.Module):
         actor_output = self.actor(torch.cat([latent, single_obs], dim=-1))
         return actor_output[..., 0, :] if self.state_dependent_std else actor_output
 
+    def example_inputs(self):
+        return {"obs": torch.zeros(1, self.num_actor_obs)}
+
     def export(self, path: str, filename: str) -> None:
         os.makedirs(path, exist_ok=True)
         export_path = os.path.join(path, filename)
         self.to("cpu")
         self.eval()
+        inputs = self.example_inputs()
         onnx_program = torch.onnx.export(
             self,
-            torch.zeros(1, self.num_actor_obs),
+            tuple(inputs.values()),
             f=None,
             dynamo=True,
             export_params=True,
             external_data=False,
             opset_version=18,
             verbose=self.verbose,
-            input_names=["obs"],
+            input_names=list(inputs),
             output_names=["actions"],
         )
         if onnx_program is None:

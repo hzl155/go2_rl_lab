@@ -50,6 +50,15 @@ parser.add_argument(
 )
 parser.add_argument("--gait_amp", action="store_true", help="Train with the Go2 adversarial gait prior.")
 parser.add_argument("--gait_amp_weight", type=float, default=0.6, help="Maximum gait reward per second.")
+parser.add_argument(
+    "--init_proprio", type=str, help="Initialize the visual student task from a proprioceptive MoE-CTS checkpoint.",
+)
+parser.add_argument(
+    "--init_pie", type=str, help="Load depth CNN and cross-modal attention from a Go2 PIE training checkpoint.",
+)
+parser.add_argument(
+    "--vision_only", action="store_true", help="Freeze the pretrained MoE-CTS controller and train only depth fusion."
+)
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 parser.add_argument(
@@ -122,6 +131,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg) -> None:
     """Train with RSL-RL agent."""
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    if args_cli.init_proprio or args_cli.init_pie:
+        if args_cli.task != "go2-stairs-vision" or agent_cfg.resume or args_cli.checkpoint:
+            parser.error("Weight initialization requires a fresh go2-stairs-vision run without --resume or --checkpoint")
+    if args_cli.vision_only:
+        if args_cli.task != "go2-stairs-vision" or not (args_cli.init_proprio or agent_cfg.resume):
+            parser.error("--vision_only requires go2-stairs-vision with --init_proprio or --resume")
+        if args_cli.gait_amp:
+            parser.error("--gait_amp needs joint PPO updates and cannot be used with --vision_only")
+        agent_cfg.algorithm.class_name = "go2_rl_lab.vision.policy:VisionDistillation"
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     agent_cfg.max_iterations = (
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
@@ -219,12 +237,24 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
 
         agent_cfg_dict = agent_cfg.to_dict()
 
+        if args_cli.init_proprio:
+            agent_cfg_dict["init_proprio"] = retrieve_file_path(args_cli.init_proprio)
+        if args_cli.init_pie:
+            agent_cfg_dict["init_pie"] = retrieve_file_path(args_cli.init_pie)
+        if args_cli.vision_only:
+            agent_cfg_dict["vision_only"] = True
         if args_cli.gait_amp:
             agent_cfg_dict["gait_amp_weight"] = args_cli.gait_amp_weight
 
         # create runner from rsl-rl
         runner_class = resolve_callable(agent_cfg.class_name)
         runner: BaseRunner = runner_class(env, agent_cfg_dict, log_dir=log_dir, device=agent_cfg.device)
+        if args_cli.init_proprio:
+            runner.alg.policy.initialize_proprio(agent_cfg_dict["init_proprio"])
+            print(f"[INFO] Initialized from {args_cli.init_proprio} with fresh optimizers and curriculum.")
+        if args_cli.init_pie:
+            runner.alg.policy.initialize_pie(agent_cfg_dict["init_pie"])
+            print(f"[INFO] Initialized visual features from {args_cli.init_pie}.")
         if args_cli.gait_amp:
             from go2_rl_lab.utils.gait_amp import GaitAMP
 

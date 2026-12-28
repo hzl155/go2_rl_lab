@@ -631,8 +631,8 @@ class CurriculumCfg:
 class RobotEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the locomotion velocity-tracking environment."""
 
-    full_reward_height_flat: float = 0.30
-    full_reward_height_stairs: float = 0.26
+    full_reward_height_flat: float = 0.35
+    full_reward_height_stairs: float = 0.30
     # Base clearance in meters for full tracking and positive gait rewards.
 
     terrain_backend: str = "mesh"

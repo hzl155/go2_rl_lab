@@ -144,10 +144,10 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 
 常用cli参数：
 
-- `--task TASK`：必填任务 ID，无默认值，可选 `{go2-mixed-moe-cts, go2-mixed, go2-flat}`
+- `--task TASK`：必填任务 ID，无默认值，可选 `{go2-stairs-vision, go2-mixed-moe-cts, go2-mixed, go2-flat}`
 - `--physics {newton_mjwarp,isaacsim_physx}`：物理后端，默认 Newton MuJoCo-Warp
 - `--viz NAME`：选择可视化器，例如 `newton_gl`、`rerun` 或 `kit`；默认关闭可视化
-- `--num_envs N`、`--max_iterations N`、`--seed N`：环境数量、学习迭代次数和随机种子；全部训练任务默认使用 16384 个环境
+- `--num_envs N`、`--max_iterations N`、`--seed N`：环境数量、学习迭代次数和随机种子；视觉任务默认使用 1024 个环境，其余任务默认使用 16384 个环境
 - `--experiment_name NAME`、`--run_name NAME`：实验目录和运行名称后缀
 - `--resume`、`--load_run RUN`、`--checkpoint PATH`：检查点加载选项
 - `--logger {tensorboard,wandb,swanlab}`、`--log_project_name NAME`：训练日志器和远端项目，需安装对应的可选客户端（默认为tensorboard）
@@ -167,18 +167,18 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 
 #### 训练时的机身离地高度
 
-三个任务的线速度跟踪、角速度跟踪、Trot、对角同步和腾空时间奖励均乘以 `0.1 + 0.9 * clamp(h / H, 0, 1)^2`。其中 `h` 为机身原点相对前后 ±0.20 m、左右 ±0.15 m 范围内平均地面的高度。平地达到 0.30 m、楼梯达到 0.26 m 即可获得完整奖励，继续升高不会加分。各项惩罚保持原值。TensorBoard 的 `Terrain/<地形名>/base_clearance_m` 按起始地形记录平均离地高度。策略观测和部署接口保持不变。
+所有任务的线速度跟踪、角速度跟踪、Trot、对角同步和腾空时间奖励均乘以 `0.1 + 0.9 * clamp(h / H, 0, 1)^2`。其中 `h` 为机身原点相对前后 ±0.20 m、左右 ±0.15 m 范围内平均地面的高度。平地达到 0.30 m、楼梯达到 0.26 m 即可获得完整奖励，继续升高不会加分。各项惩罚保持原值。TensorBoard 的 `Terrain/<地形名>/base_clearance_m` 按起始地形记录平均离地高度。策略观测和部署接口保持不变。
 
 #### 大腿姿态与支撑脚防滑
 
-三个任务默认启用 21 项环境奖励。以下两项在站立和运动时都生效。
+所有任务默认启用 21 项环境奖励。以下两项在站立和运动时都生效。
 
 - `thigh_posture` 的权重为 -0.3。四个大腿关节相对默认角度的绝对偏差在平地允许 0.55 rad，在楼梯允许 0.75 rad，仅对超出部分求平方和。
 - `feet_slip` 的权重为 -0.2。竖直接触力超过 1 N 时，按足底接触点估算水平滑速，每足最高计 0.5 m/s，取平方后求和。原有的 `feet_regulation` 继续约束近地运动。
 
 #### 足端接触步态奖励
 
-三个任务默认启用以下六项，按机身当前位置选择权重。`go2-flat` 和地形网格外的平地使用平地权重。前进速度指令不超过 0.15 m/s 时关闭，0.15～0.30 m/s 之间线性增强，达到 0.30 m/s 后使用完整权重。
+所有任务默认启用以下六项，按机身当前位置选择权重。`go2-flat` 和地形网格外的平地使用平地权重。前进速度指令不超过 0.15 m/s 时关闭，0.15～0.30 m/s 之间线性增强，达到 0.30 m/s 后使用完整权重。
 
 | 奖励项 | 平地 | 上楼梯 | 下楼梯 |
 | --- | ---: | ---: | ---: |
@@ -197,7 +197,7 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 
 #### AMP 仿生步态训练
 
-三个任务均可用 `--gait_amp` 启用对抗式动作先验。判别器将连续八帧的四足相对高度与程序生成的四拍慢走和对角小跑进行比较。0.5 m/s 时，前后足参考抬升均约为 45 毫米。该值是合成参考目标，项目未附带动捕数据。
+所有任务均可用 `--gait_amp` 启用对抗式动作先验。判别器将连续八帧的四足相对高度与程序生成的四拍慢走和对角小跑进行比较。0.5 m/s 时，前后足参考抬升均约为 45 毫米。该值是合成参考目标，项目未附带动捕数据。
 
 ```bash
 ./go2_rl_lab.sh --train --task go2-mixed-moe-cts --viz none --logger tensorboard --gait_amp --gait_amp_weight 0.6
@@ -209,7 +209,7 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 
 #### Go2 增强域随机化
 
-三个训练任务均可通过 `--dr_profile enhanced` 启用增强配置。省略该选项时使用 `baseline`。恢复训练时需要再次指定所需配置。新配置只影响新启动的训练。未指定运行名称时，增强训练的日志目录会带有 `dr_enhanced` 后缀。
+所有训练任务均可通过 `--dr_profile enhanced` 启用增强配置。省略该选项时使用 `baseline`。恢复训练时需要再次指定所需配置。新配置只影响新启动的训练。未指定运行名称时，增强训练的日志目录会带有 `dr_enhanced` 后缀。
 
 ```bash
 ./go2_rl_lab.sh --train --task go2-mixed-moe-cts --num_envs 8192 --max_iterations 60000 --viz none --logger tensorboard --dr_profile enhanced
@@ -229,11 +229,49 @@ CUDA_VISIBLE_DEVICES=0,1 ./go2_rl_lab.sh --train-distributed --task go2-mixed-mo
 | --- | --- | --- |
 | `go2-mixed` | PPO | 训练时分阶段调整平地和上下楼梯的环境占比，按地形限制速度，使用指令课程。默认回放每种地形各一列。 |
 | `go2-mixed-moe-cts` | MoE-CTS | 同一混合地形环境；特权教师和八专家学生，教师与学生环境按 3:1 划分 |
+| `go2-stairs-vision` | 视觉 MoE-CTS | 沿用混合地形课程，学生融合前视深度与本体观测 |
 | `go2-flat` | PPO | 平地及完整 mixed 奖励；固定 `v_x/v_y ∈ [-1, 1] m/s`、`yaw_rate ∈ [-2, 2] rad/s`，无指令范围课程 |
 
-#### 本体感知楼梯课程
+#### 感控融合上下楼梯
 
-两个混合任务从 0～1 级开始。10 级台阶高度的分界值为 5、7、9、11、13、15、16、17、18、20、22 cm，踏面宽度配置固定为 0.31 m。平地不参与升降级。
+[视觉学生网络](source/go2_rl_lab/go2_rl_lab/vision) 移植了 [Parkour MJLab](docs/licenses/parkour-mjlab-notice.txt) 的 Go2 PIE 深度处理、卷积网络和两层 Transformer。网络融合 8 帧深度和 10 帧本体观测，预测 32 维 MoE 隐变量的修正量。师生继续共享 Actor 和 Critic，环境按 3:1 划分。学生通过隐变量蒸馏和前方 9 × 11 高度图重建学习。TensorBoard 中的 `Loss/vision_height_loss` 已乘以 0.01 权重。高度图只用于监督学生训练。该实现沿用前馈式 CTS 和帧历史，无需安装 MJLab 或加载 PIE 权重。
+
+`--init_proprio` 接收 `go2-mixed-moe-cts` 的完整训练检查点。视觉修正量初始化为零，优化器和课程从头开始。省略该参数可从零训练。续训视觉模型时改用 `--resume --checkpoint /path/to/vision/model_N.pt`。当前单输入 RoboGauge 评估器不支持视觉任务。
+
+`--init_pie` 可从 Go2 PIE 训练检查点载入深度卷积网络、深度特征归一化层和两层注意力模块。PIE 的本体缩放、循环状态、Actor 和 Critic 不参与载入。没有兼容权重时可省略 `--init_pie`。两个初始化选项都只用于新建训练。
+
+给视觉训练命令追加 `env.observations.depth.front_depth.params.enhanced_dr=true` 可单独增强深度相机随机化。每回合采样安装位置偏移（各轴 ±2 cm）、水平视场角偏差（±3°）、延迟（0～4 个控制步）、深度比例误差（±2%）、高斯噪声标准差（0～2 cm）以及无效像素和丢帧概率（分别为 0～5%）。每帧有 20% 的概率出现局部空洞，丢帧时保留上一帧。此选项默认关闭，独立于动力学选项 `--dr_profile enhanced`。做对照时，从同一视觉检查点以相同种子和轮数分别运行 `true` 和 `false`，用不同的 `--run_name` 区分。导出策略的深度接口保持不变。
+
+已有训练好的控制器时，可加 `--vision_only` 冻结原有 Teacher、Actor、Critic 和学生 MoE，仅使用学生环境更新新加的融合分支。续训时保留该选项可继续蒸馏，去掉可切换为 PPO 和学生联合更新。两种模式共用视觉检查点。以下示例只训练融合分支。
+
+```bash
+./go2_rl_lab.sh --train --task go2-stairs-vision --viz none --vision_only \
+  --init_proprio /path/to/proprio/model_29999.pt \
+  --init_pie /path/to/go2_pie/model_6000.pt \
+  --num_envs 1024 --max_iterations 30000 --logger tensorboard \
+  env.scene.terrain.max_init_terrain_level=7 \
+  'env.curriculum.terrain_levels.params.stages=[[0,0.2],[20000,0.1]]' \
+  'env.commands.base_velocity.ranges.lin_vel_x=[0.2,0.6]'
+
+CKPT=/path/to/vision/model_29999.pt
+./go2_rl_lab.sh --play --task go2-stairs-vision --checkpoint "$CKPT" \
+  --num_envs 30 --viz none --export_only
+
+python deploy/deploy_mujoco/deploy_go2.py \
+  --policy "$(dirname "$CKPT")/exported/policy.pt" \
+  --xml deploy/deploy_mujoco/assets/stairs_15cm_16.xml \
+  --command 0.5 0 0 --no-joystick --show-depth
+```
+
+示例适用于已经能走楼梯的本体模型。初始难度为 0～7 级，上楼 40%、下楼 40%、平地 20%。省略三个 `env.*` 参数即可使用下方的默认课程。续训时需再次指定所需的覆盖参数。
+
+将 `--viz none --export_only` 换成 `--viz newton_gl` 可在 Isaac Lab 中回放。MuJoCo 示例为 15 cm 台阶，上下各 16 阶。深度预览中越亮表示越远。无窗口运行时请去掉 `--show-depth`。
+
+地形射线相机在机身坐标系中的位置为 (0.345, 0, 0.07) m，向下俯视 20°。训练随机扰动安装位置 ±1 cm、滚转和偏航 ±2°、俯仰 ±10°，延迟为 0～1 个控制周期。TorchScript 每秒接收 50 次本体观测，第二个输入为沿模型内置方向测得的 576 条射线长度，单位为米。模型投影到光轴深度，截断至 2.5 m，经 3 × 3 高斯滤波后存为字节帧。射线覆盖 36 × 64 画面中从零计数的第 18～35 行、第 16～47 列。ONNX 输入为完整的 450 维历史和 `[1, 8, 18, 32]` 的 `depth`，按距当前 35、30、…、0 个控制周期取帧，数值除以 255。历史不足时重复首帧，每次回合重置时清空两种历史。
+
+#### 楼梯课程
+
+混合地形任务均从 0～1 级开始。10 级台阶高度的分界值为 5、7、9、11、13、15、16、17、18、20、22 cm，踏面宽度配置固定为 0.31 m。平地不参与升降级。
 
 | 起始迭代 | 平地 | 上楼梯 | 下楼梯 |
 | --- | ---: | ---: | ---: |

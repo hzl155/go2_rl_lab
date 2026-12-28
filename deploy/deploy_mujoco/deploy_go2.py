@@ -5,8 +5,9 @@ python deploy/deploy_mujoco/deploy_go2.py \
     --terrain flat --command 1.0 0.0 0.0
 
 The policy consumes one 45-dimensional proprioceptive frame and maintains its
-10-frame observation history internally. Commands are body-frame linear
-velocities and yaw rate [vx, vy, yaw_rate] in [m/s, m/s, rad/s]. The gamepad's
+10-frame observation history internally. Visual exports also consume terrain ray
+lengths and maintain depth history. Use --show-depth to display the latest frame.
+Commands are body-frame linear velocities and yaw rate [vx, vy, yaw_rate] in [m/s, m/s, rad/s]. The gamepad's
 left stick controls forward/lateral velocity and its right stick controls yaw.
 Use --no-joystick for scripted commands and --headless --no-real-time for batch
 runs. Set MUJOCO_GL=egl when recording an offscreen video.
@@ -26,6 +27,7 @@ import mujoco.viewer
 import numpy as np
 import torch
 
+from utils.depth import TerrainCamera, show_depth
 from utils.mujoco import (
     DEPLOY_DIR,
     clip_torque_speed,
@@ -67,13 +69,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--inference-threads", type=int, default=1, help="CPU threads for policy inference.")
     parser.add_argument("--viewer-fps", type=float, default=60.0, help="Maximum interactive viewer refresh rate.")
     parser.add_argument("--headless", action="store_true", help="Run without the interactive MuJoCo viewer.")
+    parser.add_argument("--show-depth", action="store_true", help="Overlay depth for a visual student.")
     parser.add_argument("--save-video", action="store_true")
     parser.add_argument("--video-path", type=Path, default=None)
     return parser
 
 
 class VelocityDeployment:
-    """Run an exported proprioceptive velocity policy with the training motor model."""
+    """Run an exported velocity policy with the training motor model."""
 
     def __init__(self, args: argparse.Namespace, config_path: Path) -> None:
         """Retain the deployment arguments and configuration path."""
@@ -154,6 +157,11 @@ class VelocityDeployment:
 
         policy = torch.jit.load(str(policy_path), map_location="cpu")
         policy.eval()
+        camera = TerrainCamera(model, policy) if hasattr(policy, "camera_directions") else None
+        if args.show_depth and (camera is None or args.headless):
+            raise ValueError("--show-depth requires a visual policy and the interactive viewer.")
+        if camera is not None:
+            print(f"[INFO] Visual student with {len(camera.rays)} front depth rays per control tick.")
         if hasattr(policy, "reset"):
             policy.reset()
 
@@ -165,12 +173,18 @@ class VelocityDeployment:
         target_position_mujoco = default_position_mujoco.copy()
         observation = np.zeros(num_observations, dtype=np.float32)
         observation_tensor = torch.from_numpy(observation).unsqueeze(0)
+
+        def infer():
+            if camera is None:
+                return policy(observation_tensor)
+            return policy(observation_tensor, camera.capture(data))
+
         # Compile/warm the stateful export before starting the simulation clock.
         # Restore history so warmup observations cannot affect the first action.
         if hasattr(policy, "reset"):
             with torch.inference_mode():
                 for _ in range(10):
-                    policy(observation_tensor)
+                    infer()
                 policy.reset()
 
         control_decimation = int(config["control_decimation"])
@@ -265,6 +279,8 @@ class VelocityDeployment:
                 if viewer is not None and time.perf_counter() >= next_viewer_time:
                     with viewer.lock():
                         render_utils.update_external_rendering(viewer, target="viewer")
+                    if args.show_depth:
+                        show_depth(viewer, policy)
                     viewer.sync()
                     next_viewer_time += viewer_interval
                     if next_viewer_time < time.perf_counter():
@@ -308,7 +324,7 @@ class VelocityDeployment:
                     observation[9 + 2 * num_actions : 9 + 3 * num_actions] = action
 
                     with torch.inference_mode():
-                        policy_output = policy(observation_tensor)
+                        policy_output = infer()
                     action = extract_policy_action(policy_output).detach().cpu().numpy().reshape(-1)
                     if action.shape != (num_actions,):
                         raise ValueError(f"Policy returned action shape {action.shape}, expected {(num_actions,)}")

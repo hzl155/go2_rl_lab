@@ -327,18 +327,20 @@ class MoECTS(BaseAlgorithm):
         totals = {"mean_latent_loss": 0.0, "mean_load_balance_loss": 0.0}
         student_updates = 0
         for batch in generator:
-            obs_batch = batch[0]
-            actor_obs = self.policy.actor_obs_normalizer(self.policy.get_actor_obs(obs_batch))
-            student_latent, gating_weights = self.policy.student_moe_encoder(actor_obs[teacher_samples:])
+            obs_batch = batch[0][teacher_samples:]
+            student_latent, gating_weights, auxiliary = self.policy.encode_student(obs_batch, training_targets=True)
             with torch.no_grad():
                 critic_obs = self.policy.critic_obs_normalizer(self.policy.get_critic_obs(obs_batch))
-                teacher_latent = self.policy.teacher_encoder(critic_obs[teacher_samples:])
+                teacher_latent = self.policy.teacher_encoder(critic_obs)
             latent_loss = (teacher_latent - student_latent).pow(2).mean()
             mean_usage = gating_weights.mean(dim=0)
             target_usage = torch.full_like(mean_usage, 1.0 / gating_weights.shape[1])
             load_balance_loss = (mean_usage - target_usage).pow(2).mean()
             student_loss = latent_loss + self.load_balance_coef * load_balance_loss
 
+            for name, loss in auxiliary.items():
+                student_loss = student_loss + loss
+                totals[name] = totals.get(name, 0.0) + loss.item()
             self.optimizer_stu_enc.zero_grad()
             student_loss.backward()
             if self.is_multi_gpu:

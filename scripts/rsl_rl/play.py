@@ -29,6 +29,7 @@ import runtime_args  # isort: skip
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Play a trained Go2 RSL-RL policy.")
+parser.add_argument("--export_only", action="store_true", help="Export policies and metadata, then exit.")
 parser.add_argument("--video", action="store_true", default=False, help="Record a playback video.")
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument(
@@ -229,8 +230,12 @@ def play(env_cfg, agent_cfg, resume_path: str) -> None:
             num_actor_obs=int(current_obs["policy"].shape[-1]),
             num_actions=env.num_actions,
             control_dt=dt,
+            depth=getattr(policy_nn, "depth_metadata", None),
         )
         print(f"[INFO]: Exported model configuration to: {config_path}")
+
+        if args_cli.export_only:
+            return
 
         # reset environment
         obs = env.get_observations()

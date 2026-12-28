@@ -130,7 +130,10 @@ class Go2SymmetryMapper:
         manager = self.base_env.observation_manager
         reversed_obs = obs.clone()
         for key, value in obs.items():
-            if key in manager._group_obs_term_names:
+            if key == "depth":
+                # NCHW depth history, mirrored about the camera's vertical midline.
+                reversed_obs[key] = value.flip(-1)
+            elif key in manager._group_obs_term_names:
                 reversed_obs[key] = self.reverse_obs_group(key, value)
         return reversed_obs
 
