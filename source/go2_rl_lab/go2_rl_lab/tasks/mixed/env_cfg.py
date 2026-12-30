@@ -64,9 +64,6 @@ JOINT_NAMES = [
 ]
 BASE_LINK_NAME = "base"
 FOOT_LINK_NAME = ".*_foot"
-BASE_HEIGHT_TARGET = 0.38
-BASE_HEIGHT_SCAN_X_RANGE = (-0.2, 0.2)
-BASE_HEIGHT_SCAN_Y_RANGE = (-0.15, 0.15)
 
 @configclass
 class PhysicsCfg(PresetCfg):
@@ -497,18 +494,25 @@ class RewardsCfg:
     )
     track_ang_vel_z_exp = RewTerm(
         func=mdp.track_ang_vel_z_exp,
-        weight=1.0,
+        weight=2.0,
         params={"command_name": "base_velocity", "std": 0.5},
+    )
+    lateral_velocity_error_l2 = RewTerm(
+        func=mdp.lateral_velocity_error_l2,
+        weight=-1.5,
+        params={"command_name": "base_velocity"},
+    )
+    lateral_path_error_l2 = RewTerm(
+        func=mdp.LateralPathErrorL2,
+        weight=-0.5,
+        params={"command_name": "base_velocity"},
     )
 
     # Contact-based gait shaping
     trot_gait_reward = _gait_term("trot", flat=0.8, stairs_up=0.4, stairs_down=0.5)
     diagonal_sync_reward = _gait_term("diagonal_sync", flat=0.4, stairs_up=0.2, stairs_down=0.25)
     bound_penalty = _gait_term("bound", flat=-1.0, stairs_up=-0.4, stairs_down=-0.6)
-    feet_air_time = _gait_term("air_time", flat=0.1, stairs_up=0.1, stairs_down=0.1)
-    all_feet_air_penalty = _gait_term("all_air", flat=-0.2, stairs_up=-0.05, stairs_down=-0.1)
 
-    gait_symmetry = _gait_term("symmetry", flat=-0.2, stairs_up=-0.1, stairs_down=-0.1)
     feet_slip = RewTerm(func=mdp.FeetSlip, weight=-0.2, params={"speed_cap": 0.5})
     thigh_posture = RewTerm(
         func=mdp.thigh_posture,
@@ -530,11 +534,6 @@ class RewardsCfg:
             "max_penalty": 1.0e8,
         },
     )
-    joint_power = RewTerm(
-        func=mdp.joint_power,
-        weight=preset(default=-1.5e-5, isaacsim_physx=-2.0e-5, newton_mjwarp=-1.5e-5),
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=JOINT_NAMES)},
-    )
     joint_torques_l2 = RewTerm(
         func=mdp.joint_torques_l2,
         weight=preset(default=-6e-5, isaacsim_physx=-1.0e-4, newton_mjwarp=-6e-5),
@@ -544,11 +543,6 @@ class RewardsCfg:
         func=mdp.clipped_action_rate_l2,
         weight=-0.01,
         params={"max_penalty": 20.0},
-    )
-    action_smoothness_l2 = RewTerm(
-        func=mdp.clipped_action_smoothness_l2,
-        weight=-0.01,
-        params={"max_penalty": 50.0},
     )
     undesired_contacts = RewTerm(
         func=mdp.undesired_contacts,
@@ -563,17 +557,6 @@ class RewardsCfg:
         weight=-2.0,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=JOINT_NAMES)},
     )
-    feet_regulation = RewTerm(
-        func=mdp.feet_regulation,
-        weight=-0.05,
-        params={
-            "base_height_target": BASE_HEIGHT_TARGET,
-            "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAME),
-            "sensor_cfg": SceneEntityCfg("height_scanner"),
-            "x_range": BASE_HEIGHT_SCAN_X_RANGE,
-            "y_range": BASE_HEIGHT_SCAN_Y_RANGE,
-        },
-    )
     hip_pos_penalty_l1 = RewTerm(
         func=mdp.joint_pos_penalty_l1,
         weight=-0.05,
@@ -582,15 +565,6 @@ class RewardsCfg:
             "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_joint"),
             "stand_still_scale": 10.0,
             "stand_cmd_idxs": [1, 2],
-        },
-    )
-    joint_pos_penalty_l1 = RewTerm(
-        func=mdp.joint_pos_penalty_l1,
-        weight=-0.01,
-        params={
-            "command_name": "base_velocity",
-            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_(thigh|calf)_joint"),
-            "stand_still_scale": 10.0,
         },
     )
 
@@ -632,7 +606,7 @@ class RobotEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the locomotion velocity-tracking environment."""
 
     full_reward_height_flat: float = 0.35
-    full_reward_height_stairs: float = 0.30
+    full_reward_height_stairs: float = 0.29
     # Base clearance in meters for full tracking and positive gait rewards.
 
     terrain_backend: str = "mesh"
@@ -709,7 +683,6 @@ class RobotPlayEnvCfg(RobotEnvCfg):
                 MixedPlayTerrainImporter if self.terrain_backend == "mesh" else HighToLowTerrainImporter
             )
             terrain_generator = self.scene.terrain.terrain_generator
-            terrain_generator.num_rows = 10
             configure_play_sub_terrains(terrain_generator, self.play_terrain_proportions)
             self.scene.terrain.max_init_terrain_level = terrain_generator.num_rows - 1
         # Evaluate at the final forward command, capped at 0.7 m/s downhill.

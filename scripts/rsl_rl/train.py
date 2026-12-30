@@ -45,8 +45,8 @@ parser.add_argument(
     help="Physics preset. Defaults to Newton MuJoCo-Warp.",
 )
 parser.add_argument(
-    "--dr_profile", choices=("baseline", "enhanced"), default="baseline",
-    help="Go2 domain randomization profile for training.",
+    "--dr_profile", choices=("baseline", "enhanced"), default=None,
+    help="Dynamics randomization defaults to enhanced for go2-stairs-vision and baseline otherwise.",
 )
 parser.add_argument("--gait_amp", action="store_true", help="Train with the Go2 adversarial gait prior.")
 parser.add_argument("--gait_amp_weight", type=float, default=0.6, help="Maximum gait reward per second.")
@@ -71,6 +71,8 @@ port_args.add_rerun_port_args(parser)
 # append runtime launcher cli args
 add_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if args_cli.dr_profile is None:
+    args_cli.dr_profile = "enhanced" if args_cli.task == "go2-stairs-vision" else "baseline"
 port_args.validate_rerun_port_args(parser, args_cli)
 
 # Translate the conventional argparse form into Isaac Lab's Hydra preset selector.

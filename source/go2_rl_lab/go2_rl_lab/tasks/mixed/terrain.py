@@ -40,6 +40,11 @@ class PerSubTerrainSlopeThresholdGenerator(TerrainGenerator):
         if not heights:
             return difficulty
         height = np.interp(difficulty, np.linspace(0.0, 1.0, len(heights)), heights)
+        # Isaac Lab samples below 1.0 and floors to grid units. Include the upper
+        # endpoint in the last band by allocating one extra grid bin before clipping.
+        if height >= heights[-2]:
+            fraction = (height - heights[-2]) / (heights[-1] - heights[-2])
+            height = min(heights[-1], height + fraction * self.cfg.vertical_scale)
         return float((height - heights[0]) / (heights[-1] - heights[0]))
 
     def _get_terrain_mesh(self, difficulty, cfg):
@@ -603,13 +608,13 @@ class RoughSlopeTerrainCfg(terrain_gen.HfPyramidSlopedTerrainCfg):
 
 
 # Shared RobotLab terrain configuration for the mixed-terrain task.
-STAIR_HEIGHT_EDGES = (0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.16, 0.17, 0.18, 0.20, 0.22)
+STAIR_HEIGHT_EDGES = (0.05, 0.07, 0.09, 0.11, 0.13, 0.15, 0.16, 0.17, 0.18, 0.20, 0.22, 0.25)
 MIXED_TERRAIN_CFG = Go2TerrainGeneratorCfg(
     stair_height_edges=STAIR_HEIGHT_EDGES,
     size=(9.0, 9.0),
     border_width=25.0,
     sub_terrain_border_width=0.5,
-    num_rows=10,
+    num_rows=len(STAIR_HEIGHT_EDGES) - 1,
     num_cols=20,
     horizontal_scale=0.1,
     vertical_scale=0.005,

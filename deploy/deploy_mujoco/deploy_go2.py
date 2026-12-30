@@ -56,6 +56,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--policy", type=str, default=None, help="Override config policy_path.")
     parser.add_argument("--terrain", type=str, default=None, help="Terrain name from the config.")
     parser.add_argument("--xml", type=str, default=None, help="Use a custom MuJoCo scene XML.")
+    parser.add_argument("--step-height-cm", type=float, help="Height in cm for 16 stairs each way, or 0 for flat.")
     parser.add_argument(
         "--command",
         type=float,
@@ -115,12 +116,31 @@ class VelocityDeployment:
         if not policy_path.is_file():
             raise FileNotFoundError(f"Policy does not exist: {policy_path}")
 
-        terrain = args.terrain or config["terrain"]
+        height = args.step_height_cm
+        if height is not None:
+            if args.xml or args.terrain or not math.isfinite(height) or height < 0:
+                raise ValueError("Use a nonnegative --step-height-cm without --xml or --terrain.")
+            terrain = "stairs" if height else "flat"
+        else:
+            terrain = args.terrain or config["terrain"]
         xml_path = resolve_model_path(config, terrain, args.xml)
+        if height:
+            xml_path = xml_path.with_name("stairs_15cm_16_width3m.xml")
         if not xml_path.is_file():
             raise FileNotFoundError(f"MuJoCo model does not exist: {xml_path}")
 
-        model = mujoco.MjModel.from_xml_path(str(xml_path))
+        if height:
+            scene = mujoco.MjSpec.from_file(str(xml_path))
+            steps = [g for g in scene.worldbody.geoms if g.type == mujoco.mjtGeom.mjGEOM_BOX]
+            if len(steps) != 16:
+                raise ValueError("Expected 16 stacked boxes in the stair template.")
+            for index, step in enumerate(steps):
+                step.size[2] = height / 200
+                step.pos[2] = (index + 0.5) * height / 100
+            model = scene.compile()
+            print(f"[INFO] Stair height: {height:g} cm, 16 steps each way")
+        else:
+            model = mujoco.MjModel.from_xml_path(str(xml_path))
         data = mujoco.MjData(model)
         configure_mujoco(model, config)
 

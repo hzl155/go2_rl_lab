@@ -124,6 +124,54 @@ def track_lin_vel_xy_exp(
     return torch.exp(-error / std**2) * clearance_scale(env)
 
 
+def lateral_velocity_error_l2(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Return squared lateral tracking error in the robot body frame."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    return (_velocity_command_b(env, command_name)[:, 1] - asset.data.root_lin_vel_b.torch[:, 1]).square()
+
+
+class LateralPathErrorL2(ManagerTermBase):
+    """Squared horizontal distance to the line or circle of the current body command."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._origin = torch.zeros(env.num_envs, 2, device=env.device)
+        self._yaw = torch.zeros(env.num_envs, device=env.device)
+        self._command = torch.zeros(env.num_envs, 3, device=env.device)
+        self._counter = torch.full((env.num_envs,), -1, dtype=torch.long, device=env.device)
+
+    def reset(self, env_ids=None) -> None:
+        self._counter[slice(None) if env_ids is None else env_ids] = -1
+
+    def __call__(self, env: ManagerBasedRLEnv, command_name: str) -> torch.Tensor:
+        data = env.scene["robot"].data
+        xy = data.root_pos_w.torch[:, :2]
+        command = _velocity_command_b(env, command_name)
+        counter = env.command_manager.get_term(command_name).command_counter
+        # Terrain limits can change the effective command between resamples.
+        new = (counter != self._counter) | (command != self._command).any(dim=1)
+        self._origin.copy_(torch.where(new[:, None], xy, self._origin))
+        self._yaw.copy_(torch.where(new, data.heading_w.torch, self._yaw))
+        self._counter.copy_(counter)
+        self._command.copy_(command)
+
+        dx, dy = (xy - self._origin).unbind(dim=1)
+        c, s = self._yaw.cos(), self._yaw.sin()
+        x, y = c * dx + s * dy, c * dy - s * dx
+        vx, vy, omega = command.unbind(dim=1)
+        # Circle center (-vy, vx) / omega. Rationalizing the radial error
+        # gives the straight-line cross-track distance even at zero yaw rate.
+        speed = torch.hypot(vx, vy)
+        radius_scaled = torch.hypot(omega * x + vy, omega * y - vx)
+        numerator = omega * (x.square() + y.square()) - 2.0 * (vx * y - vy * x)
+        error = numerator / (radius_scaled + speed).clamp_min(1.0e-6)
+        return torch.where(speed > 0.0, error.square(), 0.0)
+
+
 def track_ang_vel_z_exp(
     env: ManagerBasedRLEnv,
     std: float,

@@ -167,14 +167,18 @@ For 8,192 environments and 12 steps per environment, add `--num_envs 8192 agent.
 
 #### Base clearance during training
 
-All tasks scale both velocity tracking rewards and the positive Trot, diagonal support and swing time rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.30 m on flat ground and 0.26 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
+All tasks scale both velocity tracking rewards and the positive Trot and diagonal support rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.35 m on flat ground and 0.29 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
+
+#### Lateral tracking
+
+All tasks use 16 reward terms. On flat ground and stairs, `lateral_velocity_error_l2` penalizes squared body-frame lateral velocity error with weight -1.5. `lateral_path_error_l2` penalizes squared horizontal distance in meters to the commanded line or circle with weight -0.5. Each environment anchors the path at its first measured pose after reset, command resampling or an effective command change. Standing and turning in place incur no path penalty.
 
 #### Thigh posture and stance slip
 
-All tasks use 21 environment reward terms. The following two penalties apply both at rest and in motion.
+The following two penalties apply both at rest and in motion.
 
 - `thigh_posture` has weight -0.3. Sum the squared excess of each thigh’s absolute deviation from its default angle beyond 0.55 rad on flat ground or 0.75 rad on stairs.
-- `feet_slip` has weight -0.2. For feet with vertical contact force above 1 N, sum squared horizontal speeds at the estimated sole contact points, capping each speed at 0.5 m/s. The existing `feet_regulation` term still limits near-ground motion.
+- `feet_slip` has weight -0.2. For feet with vertical contact force above 1 N, sum squared horizontal speeds at the estimated sole contact points, capping each speed at 0.5 m/s.
 
 #### Foot contact rewards
 
@@ -185,15 +189,10 @@ All tasks enable these terms by default. Weights follow the terrain under the ba
 | `trot_gait_reward` | +0.8 | +0.4 | +0.5 |
 | `diagonal_sync_reward` | +0.4 | +0.2 | +0.25 |
 | `bound_penalty` | -1.0 | -0.4 | -0.6 |
-| `feet_air_time` | +0.1 | +0.1 | +0.1 |
-| `all_feet_air_penalty` | -0.2 | -0.05 | -0.1 |
-| `gait_symmetry` | -0.2 | -0.1 | -0.1 |
-
-During straight travel, `gait_symmetry` compares left and right contact fractions separately for the front and rear legs using exponential smoothing with a 0.6 s time constant. Only differences beyond 10 percentage points incur a penalty. A lateral command magnitude of at least 0.1 m/s or yaw command magnitude of at least 0.15 rad/s clears the history and suspends this term.
 
 The diagonal sync bonus pays 25% for three-foot support and 100% for a single diagonal pair. The same pair earns credit for up to 0.30 s. A correctly timed switch also earns the Trot bonus.
 
-Contact requires more than 1 N of net foot force. State changes require two consecutive samples. Alternating diagonal supports 0.10–0.50 s apart earn a bonus for up to 0.30 s per switch. Front-only or rear-only paired support and full flight incur separate penalties. On touchdown after a complete 0.15–0.25 s swing, each foot earns half of the air-time bonus, capped at two feet per step. Each term appears under `Episode_Reward/` independently of optional AMP.
+Contact requires more than 1 N of net foot force. State changes require two consecutive samples. Alternating diagonal supports 0.10–0.50 s apart earn a bonus for up to 0.30 s per switch. Front-only or rear-only paired support incurs a penalty. Each term appears under `Episode_Reward/` independently of optional AMP.
 
 #### Adversarial gait training
 
@@ -209,7 +208,7 @@ To fine-tune, add `--resume --checkpoint /path/to/model_N.pt` for the same task.
 
 #### Enhanced Go2 domain randomization
 
-All training tasks accept `--dr_profile enhanced`. The default is `baseline`. Select the profile again on resume. Only newly launched training runs use the changes. Enhanced runs use the suffix `dr_enhanced` unless you supply a run name.
+All training tasks accept `--dr_profile enhanced`. Training and resume default to `enhanced` for `go2-stairs-vision` and `baseline` for other tasks. Use `--dr_profile baseline` to disable enhanced dynamics. Only newly launched training runs use the changes. Enhanced runs use the suffix `dr_enhanced` unless you supply a run name.
 
 ```bash
 ./go2_rl_lab.sh --train --task go2-mixed-moe-cts --num_envs 8192 --max_iterations 60000 --viz none --logger tensorboard --dr_profile enhanced
@@ -244,6 +243,8 @@ Append `env.observations.depth.front_depth.params.enhanced_dr=true` to enable ad
 
 For a trained controller, add `--vision_only` to freeze the existing teacher, actor, critic and student MoE. Only the new fusion branch receives updates, using the student environments. Keep this flag on resume to continue distillation. Remove it to enable joint PPO and student updates. Checkpoints support both modes. The following example trains only the fusion branch.
 
+Use `--step-height-cm 15 --command 1.2 0 0 --no-joystick` in place of the XML and command options below for 16 steps each way, 30 cm treads and 3 m width. Set the height to 0 for flat ground. Omit `--terrain` and `--xml` when specifying the height.
+
 ```bash
 ./go2_rl_lab.sh --train --task go2-stairs-vision --viz none --vision_only \
   --init_proprio /path/to/proprio/model_29999.pt \
@@ -271,7 +272,7 @@ The terrain ray camera sits at (0.345, 0, 0.07) m in the base frame and pitches 
 
 #### Stair curriculum
 
-All mixed-terrain tasks start at levels 0–1. The ten stair height bands have boundaries at 5, 7, 9, 11, 13, 15, 16, 17, 18, 20 and 22 cm. Tread width is configured at 0.31 m. Flat environments keep their level.
+All mixed-terrain tasks start at levels 0–1. The eleven stair height bands have boundaries at 5, 7, 9, 11, 13, 15, 16, 17, 18, 20, 22 and 25 cm. The last band includes 25 cm at 0.5 cm resolution. Tread width is configured at 0.31 m. Flat environments keep their level.
 
 | Starting iteration | Flat | Ascending | Descending |
 | --- | ---: | ---: | ---: |

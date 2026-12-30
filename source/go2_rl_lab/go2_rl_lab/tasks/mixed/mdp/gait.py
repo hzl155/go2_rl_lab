@@ -49,10 +49,8 @@ class _GaitState:
         self.ids = torch.as_tensor(ids, dtype=torch.long, device=env.device)
         self.lookup = get_terrain_position_lookup(env)
         self.step = None
-        self.stance_bias = torch.zeros((env.num_envs, 2), device=env.device)
         self.previous = torch.ones((env.num_envs, 4), device=env.device, dtype=torch.bool)
         self.contact = self.previous.clone()
-        self.air_steps = torch.full_like(self.contact, -1, dtype=torch.int32)
         self.last_pair = torch.zeros(env.num_envs, device=env.device, dtype=torch.int32)
         self.age = torch.zeros_like(self.last_pair)
         self.support_pair = torch.zeros_like(self.last_pair)
@@ -60,10 +58,8 @@ class _GaitState:
         self.alternating = torch.zeros_like(self.last_pair, dtype=torch.bool)
 
     def reset(self, env_ids):
-        self.stance_bias[env_ids] = 0.0
         self.previous[env_ids] = True
         self.contact[env_ids] = True
-        self.air_steps[env_ids] = -1
         self.last_pair[env_ids] = 0
         self.age[env_ids] = 0
         self.support_pair[env_ids] = 0
@@ -75,7 +71,7 @@ class _GaitState:
         if self.step == env.common_step_counter:
             return
         dt = env.step_dt
-        vx, vy, yaw = env.command_manager.get_command("base_velocity").unbind(dim=1)
+        vx = env.command_manager.get_command("base_velocity")[:, 0]
         forces = self.sensor.data.net_forces_w.torch.index_select(1, self.ids).norm(dim=-1)
         active = (vx > 0.15) & torch.isfinite(forces).all(dim=1)
         self.gate = ((vx - 0.15) / 0.15).clamp(0, 1).masked_fill(~active, 0)
@@ -88,24 +84,7 @@ class _GaitState:
         self.previous = raw
         self.contact = contact
         fl, fr, rl, rr = contact.unbind(1)
-        # Compare left/right stance occupancy on each axle over ~0.6 s.
-        # Normal alternating support and turn-induced differences are allowed.
-        straight = active & (vy.abs() < 0.1) & (yaw.abs() < 0.15)
-        asymmetry = contact[:, ::2].float() - contact[:, 1::2].float()
-        self.stance_bias.lerp_(asymmetry, dt / (0.6 + dt))
-        self.stance_bias.masked_fill_(~straight[:, None], 0.0)
-        symmetry = (self.stance_bias.abs() - 0.10).clamp_min(0.0).square().mean(dim=1)
         bound = (fl == fr) & (rl == rr) & (fl != rl)
-        airborne = ~contact.any(dim=1)
-
-        # Ignore swings already in progress at reset or when starting to move.
-        landed = contact & (self.air_steps > 0)
-        duration = self.air_steps * dt
-        in_band = (duration >= 0.15) & (duration <= 0.25)
-        air_reward = (landed & in_band).sum(dim=1).clamp_max(2) * 0.5
-        swinging = ~contact & (self.air_steps >= 0)
-        self.air_steps = torch.where(contact & raw, 0, self.air_steps + swinging.int())
-        self.air_steps.masked_fill_(~active[:, None], -1)
 
         # A short overlap between diagonal supports is allowed. A static pair
         # cannot renew the bonus without a switch to the opposite diagonal.
@@ -130,12 +109,9 @@ class _GaitState:
         self.age.masked_fill_(switch | ~active, 0)
         trot = diagonal & self.alternating & (self.age * dt < 0.30)
         self.scores = {
-            "symmetry": symmetry,
             "trot": trot,
             "diagonal_sync": sync,
             "bound": bound,
-            "air_time": air_reward,
-            "all_air": airborne,
         }
         self.step = env.common_step_counter
 
@@ -165,6 +141,6 @@ class GaitReward(ManagerTermBase):
         self.state.update(env)
         weight = weights["flat"] if self.state.lookup is None else self.weights[self.state.terrain]
         value = self.state.scores[score] * self.state.gate * weight
-        if score in ("trot", "diagonal_sync", "air_time"):
+        if score in ("trot", "diagonal_sync"):
             value = value * clearance_scale(env)
         return value
