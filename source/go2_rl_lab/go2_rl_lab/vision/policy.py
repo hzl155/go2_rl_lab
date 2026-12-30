@@ -8,26 +8,27 @@ from torch.nn import functional as F
 
 from rsl_rl.moe_cts import ActorCriticMoECTS, MoECTS, StudentMoEEncoder
 
-from .depth import AGES, FOV, MAX_DEPTH, MOUNT, PITCH, SHAPE
+from .depth import AGES, FOV, FULL_MAX_DEPTH, FULL_SHAPE, MAX_DEPTH, MOUNT, PITCH, SHAPE, camera_rays
 
 
 class DepthFusion(nn.Module):
     """Attend over 40 spatial depth tokens and one proprioceptive history token."""
 
-    def __init__(self, input_dim: int, output_dim: int):
+    def __init__(self, input_dim: int, output_dim: int, *, spatial: bool = False):
         super().__init__()
         self.history_encoder = nn.Sequential(
             nn.Linear(input_dim, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU(), nn.Linear(128, 64)
         )
         self.depth_encoder = nn.Sequential(
-            nn.Conv2d(SHAPE[0], 32, 5, 2, 2), nn.ELU(),
+            nn.Conv2d(SHAPE[0] * (2 if spatial else 1), 32, 5, 2, 2), nn.ELU(),
             nn.Conv2d(32, 64, 3, 2, 1), nn.ELU(),
             nn.Conv2d(64, 64, 3, 1, 1), nn.ELU(),
         )
         self.depth_token_norm = nn.LayerNorm(64)
+        heads = 4 if spatial else 1
         self.transformer = nn.Sequential(
-            nn.TransformerEncoderLayer(64, 1, 256, dropout=0.0, activation="gelu", batch_first=True),
-            nn.TransformerEncoderLayer(64, 1, 256, dropout=0.0, activation="gelu", batch_first=True),
+            nn.TransformerEncoderLayer(64, heads, 256, dropout=0.0, activation="gelu", batch_first=True),
+            nn.TransformerEncoderLayer(64, heads, 256, dropout=0.0, activation="gelu", batch_first=True),
         )
         self.residual = nn.Linear(128, output_dim)
         # A proprioceptive warm start must preserve the initial action on every terrain.
@@ -35,26 +36,62 @@ class DepthFusion(nn.Module):
         nn.init.zeros_(self.residual.bias)
         self.height_head = nn.Sequential(nn.Linear(128, 128), nn.ELU(), nn.Linear(128, 9 * 11))
 
+    def _tokens(self, depth: torch.Tensor) -> torch.Tensor:
+        pixels = self.depth_encoder(depth - 0.5)
+        return self.depth_token_norm(pixels.flatten(2).transpose(1, 2))
+
     def forward(self, history: torch.Tensor, depth: torch.Tensor) -> torch.Tensor:
         proprio = self.history_encoder(history)
-        pixels = self.depth_encoder(depth - 0.5)
-        spatial = self.depth_token_norm(pixels.flatten(2).transpose(1, 2))
+        spatial = self._tokens(depth)
         fused = self.transformer(torch.cat((proprio[:, None], spatial), dim=1))
         return torch.cat((fused[:, 0], fused[:, 1:].mean(dim=1)), dim=1)
+
+
+class SpatialDepthFusion(DepthFusion):
+    """Share a CNN between the full field and the original near-field crop."""
+
+    def __init__(self, input_dim: int, output_dim: int):
+        super().__init__(input_dim, output_dim, spatial=True)
+        # Two stride-2 convolutions put feature centers at input pixels (4i, 4j).
+        rays = camera_rays(True).view(36, 64, 3)
+        wide = F.avg_pool2d(rays.permute(2, 0, 1), 2).permute(1, 2, 0)
+        centers = torch.stack((F.normalize(wide, dim=-1), rays[18:, 16:48]))[:, ::4, ::4]
+        scale = torch.tensor([0.0, 1.0]).view(2, 1, 1, 1).expand_as(centers[..., :1])
+        self.register_buffer("ray_features", torch.cat((centers, scale), dim=-1).reshape(1, 80, 4))
+        self.ray_projection = nn.Linear(4, 64)
+
+    def _tokens(self, depth: torch.Tensor) -> torch.Tensor:
+        valid = (depth > 0).to(depth.dtype)
+        coverage = F.avg_pool2d(valid, 2)
+        wide = F.avg_pool2d(depth, 2) / coverage.clamp_min(0.25)
+        wide_input = torch.cat(((wide - 0.5) * (coverage > 0), coverage), dim=1)
+        near = depth[:, :, 18:, 16:48]
+        mask = valid[:, :, 18:, 16:48]
+        near_input = torch.cat(((near - 0.5) * mask, mask), dim=1)
+        pixels = self.depth_encoder(torch.cat((wide_input, near_input), dim=0))
+        full_tokens, near_tokens = pixels.flatten(2).transpose(1, 2).chunk(2, dim=0)
+        tokens = self.depth_token_norm(torch.cat((full_tokens, near_tokens), dim=1))
+        return tokens + self.ray_projection(self.ray_features)
 
 
 class VisionStudent(StudentMoEEncoder):
     """Add a learned visual correction to the unit-length proprioceptive latent."""
 
+    fusion_class = DepthFusion
+
     def __init__(self, *, input_dim, output_dim, **kwargs):
         super().__init__(input_dim=input_dim, output_dim=output_dim, **kwargs)
-        self.fusion = DepthFusion(input_dim, output_dim)
+        self.fusion = self.fusion_class(input_dim, output_dim)
 
     def forward(self, history: torch.Tensor, depth: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         latent, weights = self.moe(history)
         features = self.fusion(history, depth)
         corrected = self.norm_layer(latent) + self.fusion.residual(features)
         return self.norm_layer(corrected), weights, features
+
+
+class SpatialVisionStudent(VisionStudent):
+    fusion_class = SpatialDepthFusion
 
 
 class VisionActorCritic(ActorCriticMoECTS):
@@ -74,9 +111,20 @@ class VisionActorCritic(ActorCriticMoECTS):
     }
 
     def __init__(self, obs, obs_groups, num_actions, **kwargs):
+        shape = tuple(obs["depth"].shape[1:])
+        if shape not in (SHAPE, FULL_SHAPE) or obs["depth"].dtype != torch.uint8:
+            raise ValueError(f"Expected uint8 depth history of shape {SHAPE} or {FULL_SHAPE}.")
+        self.spatial = shape == FULL_SHAPE
+        if self.spatial:
+            self.student_encoder_class = SpatialVisionStudent
+            self.depth_metadata = {
+                **self.depth_metadata,
+                "crop_top_bottom_left_right": [0, 0, 0, 0],
+                "max_optical_z_m": FULL_MAX_DEPTH,
+                "torchscript": "ranges [1,2304] float32 metres along camera_directions, negative for misses",
+                "onnx": "depth [1,8,36,64] filtered optical Z bytes / 255, 0 unknown, 1..255 valid",
+            }
         super().__init__(obs, obs_groups, num_actions, **kwargs)
-        if obs["depth"].shape[1:] != SHAPE or obs["depth"].dtype != torch.uint8:
-            raise ValueError(f"Expected uint8 depth history of shape {SHAPE}.")
         if self.num_actor_obs != 450 or self.num_single_obs != 45 or kwargs.get("norm_type", "l2norm") != "l2norm":
             raise ValueError("Expected the Go2 10x45 history and L2-normalized student.")
 
@@ -112,6 +160,10 @@ class VisionActorCritic(ActorCriticMoECTS):
             weights = {k.removeprefix(prefix): v for k, v in actor.items() if k.startswith(prefix)}
             if not all(torch.isfinite(v).all() for v in weights.values()):
                 raise ValueError(f"Non-finite PIE parameters in {prefix}")
+            if self.spatial and prefix == "depth_encoder.":
+                # PIE has no validity channels. Start with zero contribution from them.
+                kernel = weights["0.weight"]
+                weights["0.weight"] = torch.cat((kernel, torch.zeros_like(kernel)), dim=1)
             module.load_state_dict(weights, strict=True)
 
 

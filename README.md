@@ -169,9 +169,11 @@ For 8,192 environments and 12 steps per environment, add `--num_envs 8192 agent.
 
 All tasks scale both velocity tracking rewards and the positive Trot and diagonal support rewards by `0.1 + 0.9 * clamp(h / H, 0, 1)^2`. Here `h` is the base origin height above the mean ground scan within ±0.20 m longitudinally and ±0.15 m laterally. Full credit starts at 0.35 m on flat ground and 0.29 m on stairs. Extra height earns no additional credit. Penalties are unchanged. TensorBoard reports the mean clearance by starting terrain under `Terrain/<name>/base_clearance_m`. The policy observation and deployment interface are unchanged.
 
-#### Lateral tracking
+#### Heading and lateral tracking
 
-All tasks use 16 reward terms. On flat ground and stairs, `lateral_velocity_error_l2` penalizes squared body-frame lateral velocity error with weight -1.5. `lateral_path_error_l2` penalizes squared horizontal distance in meters to the commanded line or circle with weight -0.5. Each environment anchors the path at its first measured pose after reset, command resampling or an effective command change. Standing and turning in place incur no path penalty.
+All tasks use 17 reward terms. On flat ground and stairs, `lateral_velocity_error_l2` penalizes squared body-frame lateral velocity error with weight -1.5. `lateral_path_error_l2` penalizes squared horizontal distance in meters to the commanded line or circle with weight -1.5. Each environment anchors the path at its first measured pose after reset, command resampling or an effective command change. Standing and turning in place incur no path penalty.
+
+`heading_error_exp` adds up to 1.5 for tracking heading, using `exp(-(wrapped_error_rad / 0.15)^2)` before weighting. The reference starts at the first measured yaw after reset and stays fixed across consecutive zero-yaw-rate commands. Resampling into or out of a turn reanchors it to measured yaw. During a turn, the reference follows the integrated yaw rate command. This term uses simulation state only during training and adds no policy inputs.
 
 #### Thigh posture and stance slip
 
@@ -239,7 +241,11 @@ Use a full `go2-mixed-moe-cts` checkpoint for `--init_proprio`. The visual corre
 
 Optionally pass a Go2 PIE training checkpoint to `--init_pie` to import its depth CNN, depth token normalization and two attention blocks. This skips PIE's proprioceptive scaling, recurrent state, actor and critic. Omit `--init_pie` if no compatible checkpoint is available. Initialization options apply only to fresh runs.
 
-Append `env.observations.depth.front_depth.params.enhanced_dr=true` to enable additional depth randomization. Each episode samples mount offsets (±2 cm per axis), horizontal FOV error (±3°), latency (0–4 control steps), scale error (±2%), Gaussian noise standard deviation (0–2 cm), and separate invalid-pixel and frame-drop probabilities (0–5% each). Each frame has a 20% chance of a local hole. Dropped frames repeat the last capture. The option defaults to false and is independent of `--dr_profile enhanced`. For a matched comparison, resume the same visual checkpoint with the same seed and iteration count, using separate run names for `true` and `false`. Exported depth inputs stay unchanged.
+Fresh `go2-stairs-vision` training uses the full 36 × 64 terrain image. A shared CNN processes a half-resolution view and the original 18 × 32 lower-center crop. Each of the 80 tokens carries a nominal camera ray and a view identifier. Both Transformer layers use four heads. The student retains height supervision and uses the same 17 rewards as the other tasks. The camera only queries terrain. This profile does not train obstacle avoidance.
+
+Training defaults to `env.observations.depth.front_depth.params.enhanced_dr=true`, independent of dynamics randomization. It samples mount offsets (±2 cm per axis), horizontal FOV error (±3°), latency (0–4 ticks), scale error (±2%), invalid pixels and frame drops (0–5% each), and local holes (20% of frames). Full-view training adds vertical FOV error (±2°), principal point shifts (±1 virtual pixel per axis), a 0.15 m near cutoff, noise with standard deviation σ × (1 + 0.2 Z²) for σ in [0, 0.02] m and Z in meters, and mixed returns at depth edges. Each eligible tick has a 1% chance to repeat the previous capture for 2–4 ticks. Set `enhanced_dr=false` for basic mount and delay randomization. Playback defaults to nominal measurements.
+
+For a fresh legacy crop run, add `env.observations.depth.front_depth.params.spatial=false`. Resume and playback select the architecture from the checkpoint. Starting from a legacy visual checkpoint retains the legacy encoder. For the spatial encoder, start a new run. Repeat any nondefault randomization settings on resume. The new camera casts four times as many rays. Reduce `--num_envs` if memory is limited.
 
 For a trained controller, add `--vision_only` to freeze the existing teacher, actor, critic and student MoE. Only the new fusion branch receives updates, using the student environments. Keep this flag on resume to continue distillation. Remove it to enable joint PPO and student updates. Checkpoints support both modes. The following example trains only the fusion branch.
 
@@ -268,7 +274,10 @@ For a controller that already walks stairs, the example starts at levels 0–7 w
 
 Use `--viz newton_gl` in place of `--viz none --export_only` to watch Isaac Lab playback. The MuJoCo example has 16 steps up and 16 down, each 15 cm high. Brighter pixels in the overlay indicate farther surfaces. Omit `--show-depth` for headless runs.
 
-The terrain ray camera sits at (0.345, 0, 0.07) m in the base frame and pitches down 20°. Training randomizes the mount by ±1 cm, ±2° roll/yaw and ±10° pitch, with 0–1 control ticks of delay. At 50 Hz, TorchScript accepts a second input of 576 ray lengths in metres along its bundled directions. It projects to optical Z, clips at 2.5 m, applies a 3 × 3 Gaussian blur and stores byte frames. The rays cover rows 18–35 and columns 16–47 of a 36 × 64 image. ONNX takes the full 450-value history and an additional `depth` input shaped `[1, 8, 18, 32]`, sampled at ages 35, 30, …, 0 and divided by 255. Repeat the first depth frame for unavailable history. Reset both histories on episode boundaries.
+The terrain camera sits at (0.345, 0, 0.07) m and pitches down 20°. Mount randomization uses ±2° roll/yaw and ±10° pitch. Basic mode uses ±1 cm translation and 0–1 ticks of latency. At 50 Hz, TorchScript takes 45 proprioceptive values and ray lengths in meters along the bundled directions. ONNX takes 450 proprioceptive values and eight optical depth frames at ages 35, 30, …, 0 ticks. Repeat the first frame until history fills. Clear both histories on reset.
+
+- Spatial models use 2,304 rays and ONNX depth shape `[1,8,36,64]`. Use a 3 × 3 Gaussian normalized over valid optical Z samples only. Preserve invalid or out-of-range pixels as zero. Quantize valid meters with `clamp(round(Z / 4.0 * 255), 1, 255)` and divide by 255.
+- Legacy models use 576 rays from rows 18–35 and columns 16–47, a 2.5 m maximum and ONNX depth shape `[1,8,18,32]`. The existing `h1228` hardware bundle expects this legacy input. A spatial export requires a matching camera adapter.
 
 #### Stair curriculum
 

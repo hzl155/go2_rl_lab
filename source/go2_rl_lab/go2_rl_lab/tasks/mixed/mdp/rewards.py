@@ -134,6 +134,38 @@ def lateral_velocity_error_l2(
     return (_velocity_command_b(env, command_name)[:, 1] - asset.data.root_lin_vel_b.torch[:, 1]).square()
 
 
+class HeadingErrorExp(ManagerTermBase):
+    """Track commanded yaw while retaining the heading across consecutive straight commands."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._target = torch.zeros(env.num_envs, device=env.device)
+        self._turning = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self._counter = torch.full((env.num_envs,), -1, dtype=torch.long, device=env.device)
+        self._last_step = -1
+
+    def reset(self, env_ids=None) -> None:
+        self._counter[slice(None) if env_ids is None else env_ids] = -1
+
+    def __call__(self, env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+        yaw = env.scene["robot"].data.heading_w.torch
+        rate = _velocity_command_b(env, command_name)[:, 2]
+        counter = env.command_manager.get_term(command_name).command_counter
+        turning = rate.abs() > 1.0e-6
+        # A new turn or the first straight command after a turn starts at measured yaw.
+        # Speed-only resampling during straight travel must not erase accumulated drift.
+        anchor = (self._counter < 0) | ((counter != self._counter) & (turning | self._turning))
+        if self._last_step != env.common_step_counter:
+            self._target.add_(rate, alpha=env.step_dt)
+            self._last_step = env.common_step_counter
+        self._target.copy_(torch.where(anchor, yaw, self._target))
+        self._counter.copy_(counter)
+        self._turning.copy_(turning)
+        delta = yaw - self._target
+        error = torch.atan2(delta.sin(), delta.cos())
+        return torch.exp(-error.square() / std**2)
+
+
 class LateralPathErrorL2(ManagerTermBase):
     """Squared horizontal distance to the line or circle of the current body command."""
 

@@ -497,6 +497,11 @@ class RewardsCfg:
         weight=2.0,
         params={"command_name": "base_velocity", "std": 0.5},
     )
+    heading_error_exp = RewTerm(
+        func=mdp.HeadingErrorExp,
+        weight=1.5,
+        params={"command_name": "base_velocity", "std": 0.15},
+    )
     lateral_velocity_error_l2 = RewTerm(
         func=mdp.lateral_velocity_error_l2,
         weight=-1.5,
@@ -504,7 +509,7 @@ class RewardsCfg:
     )
     lateral_path_error_l2 = RewTerm(
         func=mdp.LateralPathErrorL2,
-        weight=-0.5,
+        weight=-1.5,
         params={"command_name": "base_velocity"},
     )
 

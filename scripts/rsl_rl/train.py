@@ -196,6 +196,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg) -> None:
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
     log_root_path = os.path.abspath(log_root_path)
     print(f"[INFO] Logging experiment in directory: {log_root_path}")
+    resume_path = None
+    if agent_cfg.resume:
+        if args_cli.checkpoint is not None:
+            resume_path = retrieve_file_path(args_cli.checkpoint)
+        else:
+            resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
+    if args_cli.task == "go2-stairs-vision":
+        from go2_rl_lab.tasks.mixed.vision_cfg import configure_vision
+
+        configure_vision(env_cfg, resume_path)
+
     # specify directory for logging runs: {time-stamp}_{run_name}
     log_dir = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     # This way, the Ray Tune workflow can extract experiment name.
@@ -212,24 +223,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg) -> None:
 
     with launch_simulation(env_cfg, launcher_args):
         agent_cfg.device = env_cfg.sim.device
-        train(env_cfg, agent_cfg, log_dir)
+        train(env_cfg, agent_cfg, log_dir, resume_path)
 
 
-def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir: str) -> None:
+def train(
+    env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir: str, resume_path: str | None
+) -> None:
     """Create the selected environment and run training inside its simulation runtime."""
-    log_root_path = os.path.dirname(log_dir)
     env = gym.make(args_cli.task, cfg=env_cfg)
 
     completed = False
     try:
-        # save resume path before creating a new log_dir
-        resume_path = None
-        if agent_cfg.resume:
-            if args_cli.checkpoint is not None:
-                resume_path = retrieve_file_path(args_cli.checkpoint)
-            else:
-                resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
-
         # wrap around environment for rsl-rl
         env = RslRlVecEnvWrapper(
             env,

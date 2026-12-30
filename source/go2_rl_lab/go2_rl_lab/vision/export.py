@@ -5,7 +5,7 @@ import torch
 from rsl_rl.moe_cts import MoeCtsRunner
 from rsl_rl.moe_cts.exporter import OnnxMoeCtsExporter, TorchMoeCtsHistoryExporter
 
-from .depth import MOUNT, SHAPE, DepthHistory, camera_rays, nominal_rotation
+from .depth import FULL_SHAPE, MOUNT, SHAPE, DepthHistory, camera_rays, nominal_rotation
 
 
 class TorchVisionExporter(TorchMoeCtsHistoryExporter):
@@ -14,13 +14,13 @@ class TorchVisionExporter(TorchMoeCtsHistoryExporter):
     def __init__(self, policy, normalizer):
         super().__init__(policy, normalizer, policy.single_obs_normalizer)
         self.register_buffer("camera_origin", torch.tensor(MOUNT))
-        self.register_buffer("camera_directions", camera_rays() @ nominal_rotation().T)
-        self.depth_history = DepthHistory(1)
+        self.register_buffer("camera_directions", camera_rays(policy.spatial) @ nominal_rotation().T)
+        self.depth_history = DepthHistory(1, spatial=policy.spatial)
         self.tick = 0
 
     def forward(self, single_obs: torch.Tensor, ranges: torch.Tensor) -> torch.Tensor:
         if ranges.dim() != 2 or ranges.size(0) != 1 or ranges.size(1) != self.camera_directions.size(0):
-            raise ValueError("Expected a [1, 576] camera ray length tensor.")
+            raise ValueError("Expected one range per exported camera direction.")
         single = self._update_history(single_obs)
         depth = self.depth_history(ranges, self.tick).float() / 255.0
         self.tick += 1
@@ -39,8 +39,12 @@ class TorchVisionExporter(TorchMoeCtsHistoryExporter):
 class OnnxVisionExporter(OnnxMoeCtsExporter):
     """Stateless inference from term-wise proprioception and normalized depth."""
 
+    def __init__(self, policy, actor_obs_normalizer, single_obs_normalizer, verbose=False):
+        super().__init__(policy, actor_obs_normalizer, single_obs_normalizer, verbose)
+        self.depth_shape = FULL_SHAPE if policy.spatial else SHAPE
+
     def example_inputs(self):
-        return {"obs": torch.zeros(1, self.num_actor_obs), "depth": torch.zeros(1, *SHAPE)}
+        return {"obs": torch.zeros(1, self.num_actor_obs), "depth": torch.zeros(1, *self.depth_shape)}
 
     def forward(self, history, depth):
         single = self.single_obs_normalizer(self._extract_single_obs(history))

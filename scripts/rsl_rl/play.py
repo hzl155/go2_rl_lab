@@ -161,6 +161,11 @@ def main() -> None:
     else:
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
 
+    if args_cli.task == "go2-stairs-vision":
+        from go2_rl_lab.tasks.mixed.vision_cfg import configure_vision
+
+        configure_vision(env_cfg, resume_path)
+
     log_dir = os.path.dirname(resume_path)
 
     args_cli.video_interval = 0
